@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -103,29 +104,129 @@ func (v view) blocks() []markdown.Block {
 }
 
 // renderDocument renders the view of doc selected by opts.mode and
-// opts.section. The context is not used yet; later modes need it for model
-// calls.
-func renderDocument(ctx context.Context, doc *markdown.Doc, url string, opts fetchOptions, status CacheStatus) (string, error) {
+// opts.section. A non-empty label prefixes the title line so entries of a
+// batch can be told apart. The context is not used yet; later modes need it
+// for model calls.
+func renderDocument(ctx context.Context, doc *markdown.Doc, url, label string, opts fetchOptions, status CacheStatus) (string, error) {
 	v, err := resolveView(doc, opts.section)
 	if err != nil {
 		return "", err
 	}
 	switch opts.mode {
 	case modeOutline:
-		return renderOutline(v, url, opts.budget, status)
+		return renderOutline(v, url, label, opts.budget, status)
 	case modePassages:
-		return renderPassages(v, url, opts.question, opts.topk, opts.budget, status)
+		return renderPassages(v, url, label, opts.question, opts.topk, opts.budget, status)
 	case modeSummary:
-		return renderSummary(ctx, v, url, opts.question, opts.budget, status, nil)
+		return renderSummary(ctx, v, url, label, opts.question, opts.budget, status, nil)
 	default:
-		return renderContent(v, url, opts.offset, opts.budget, status)
+		return renderContent(v, url, label, opts.offset, opts.budget, status)
 	}
+}
+
+// titleLine renders the first line of a header: the document title under a
+// batch label when there is one, and the plain title otherwise.
+func titleLine(label, title string) string {
+	if label == "" {
+		return "# " + contentTitle(title)
+	}
+	return "## " + label + " " + contentTitle(title)
+}
+
+// renderBatch renders the items of one deepseek_fetch call, joined by blank
+// lines. An item that failed prints as an error entry; the budget left after
+// those entries and the blank lines between all entries is split evenly
+// between the items that still have a document. An item whose share cannot
+// hold its document becomes an error entry and the split repeats until every
+// share fits. labelled marks a call that gave urls, whose entries carry their
+// [i/n] label even when deduplication left one URL.
+func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labelled bool) (string, error) {
+	labels := make([]string, len(items))
+	if labelled {
+		for i := range items {
+			labels[i] = fmt.Sprintf("[%d/%d]", i+1, len(items))
+		}
+	}
+
+	failText := make([]string, len(items))
+	for i, item := range items {
+		if item.err != nil {
+			failText[i] = toolFailure(fetchToolName, item.err).Error()
+		}
+	}
+
+	// A call that gave url keeps its old behavior: a fetch error is the call's
+	// error and the document gets the whole budget.
+	if !labelled && len(items) == 1 {
+		if failText[0] != "" {
+			return "", toolFailure(fetchToolName, items[0].err)
+		}
+		return renderDocument(ctx, items[0].doc, items[0].url, "", opts, items[0].status)
+	}
+
+	texts := make([]string, len(items))
+	for {
+		failBytes := 0
+		pending := make([]int, 0, len(items))
+		for i := range items {
+			if failText[i] != "" {
+				failBytes += len(failureEntry(labels[i], items[i].url, failText[i]))
+			} else {
+				pending = append(pending, i)
+			}
+		}
+		if len(pending) == 0 {
+			break
+		}
+
+		share := (opts.budget - failBytes - 2*(len(items)-1)) / len(pending)
+		converted := false
+		for _, i := range pending {
+			itemOpts := opts
+			itemOpts.budget = share
+			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], itemOpts, items[i].status)
+			if err != nil {
+				var tooSmall *BudgetTooSmallError
+				if !errors.As(err, &tooSmall) {
+					return "", err
+				}
+				// The item cannot hold its share; print it as an error entry
+				// and split the remaining budget again without it.
+				failText[i] = err.Error()
+				converted = true
+				continue
+			}
+			texts[i] = text
+		}
+		if !converted {
+			break
+		}
+	}
+
+	entries := make([]string, len(items))
+	for i := range items {
+		if failText[i] != "" {
+			entries[i] = failureEntry(labels[i], items[i].url, failText[i])
+		} else {
+			entries[i] = texts[i]
+		}
+	}
+	return strings.Join(entries, "\n\n"), nil
+}
+
+// failureEntry renders the entry of a batch item that could not be returned.
+func failureEntry(label, url, text string) string {
+	head := "##"
+	if label != "" {
+		head += " " + label
+	}
+	return head + " " + headerURL(url) + "\nERROR: " + text
 }
 
 // renderOutline renders the headings in v with section byte ranges, sizes and
 // line numbers. A view without headings lists the openings of its blocks
 // instead. The result never exceeds budget bytes.
-func renderOutline(v view, url string, budget int, status CacheStatus) (string, error) {
+func renderOutline(v view, url, label string, budget int, status CacheStatus) (string, error) {
 	sections := v.sections()
 	var lines []string
 	var starts []int
@@ -150,7 +251,7 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 		}
 	}
 
-	header := outlineHeader(v, url, len(sections), status)
+	header := outlineHeader(v, url, label, len(sections), status)
 	if len(sections) == 0 {
 		header += "\n\n" + outlineNoHeadings
 	}
@@ -228,9 +329,9 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 }
 
 // outlineHeader renders the lines above an outline list.
-func outlineHeader(v view, url string, headings int, status CacheStatus) string {
+func outlineHeader(v view, url, label string, headings int, status CacheStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
+	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", v.doc.ContentEnd(), v.doc.LineCount(), headings)
 	writeRefetchNote(&b, status)
@@ -258,7 +359,7 @@ func outlineBlockOpening(doc *markdown.Doc, block markdown.Block) string {
 // the body between two rules, and a footer that says how to continue. The
 // result never exceeds budget bytes. offset is a byte offset into the
 // document; 0 starts at the beginning of the view.
-func renderContent(v view, url string, offset, budget int, status CacheStatus) (string, error) {
+func renderContent(v view, url, label string, offset, budget int, status CacheStatus) (string, error) {
 	doc := v.doc
 	total := doc.ContentEnd()
 
@@ -284,7 +385,7 @@ func renderContent(v view, url string, offset, budget int, status CacheStatus) (
 			if total == 0 {
 				body = emptyContent
 			}
-			out := contentHeader(v, url, page.Start, page.End, total, status) +
+			out := contentHeader(v, url, label, page.Start, page.End, total, status) +
 				headerBodyRule + body + bodyFooterRule
 			wholeNeed = len(out)
 			if wholeNeed <= budget {
@@ -308,11 +409,11 @@ func renderContent(v view, url string, offset, budget int, status CacheStatus) (
 	}
 	minNeed := 0
 	if minOK {
-		minNeed = contentOverhead(v, url, minPage, total, status, firstPage) + minBodyLen
+		minNeed = contentOverhead(v, url, label, minPage, total, status, firstPage) + minBodyLen
 	} else {
 		// The offset is not on a character boundary: no page starts there.
 		empty := markdown.Page{Start: offset, End: offset, Next: v.to, Total: total}
-		minNeed = contentOverhead(v, url, empty, total, status, firstPage) + 1
+		minNeed = contentOverhead(v, url, label, empty, total, status, firstPage) + 1
 	}
 	// A first page may be cheaper without the footer than any paged one.
 	if wholeNeed >= 0 && wholeNeed < minNeed {
@@ -323,7 +424,7 @@ func renderContent(v view, url string, offset, budget int, status CacheStatus) (
 	slot := minBodyBytes(total)
 
 	layout := func(page markdown.Page, line string) (out string, avail, bodyLen int) {
-		out, overhead, bodyLen := buildPage(v, url, total, budget, status, line, page, firstPage)
+		out, overhead, bodyLen := buildPage(v, url, label, total, budget, status, line, page, firstPage)
 		return out, budget - overhead, bodyLen
 	}
 
@@ -520,8 +621,8 @@ func minBodyBytes(total int) int {
 // buildPage renders page with its header, footer and, when it fits, outline.
 // It returns the text, the size of everything outside the body and the body
 // length.
-func buildPage(v view, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page, firstPage bool) (out string, overhead, bodyLen int) {
-	header := contentHeader(v, url, page.Start, page.End, total, status)
+func buildPage(v view, url, label string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page, firstPage bool) (out string, overhead, bodyLen int) {
+	header := contentHeader(v, url, label, page.Start, page.End, total, status)
 	footer := contentFooter(v, page, firstPage)
 	outline := ""
 	if outlineLine != "" &&
@@ -548,17 +649,17 @@ func buildPage(v view, url string, total, budget int, status CacheStatus, outlin
 
 // contentOverhead returns the byte size of a page's header, rules and footer,
 // without the body and without the optional outline.
-func contentOverhead(v view, url string, page markdown.Page, total int, status CacheStatus, firstPage bool) int {
-	return len(contentHeader(v, url, page.Start, page.End, total, status)) +
+func contentOverhead(v view, url, label string, page markdown.Page, total int, status CacheStatus, firstPage bool) int {
+	return len(contentHeader(v, url, label, page.Start, page.End, total, status)) +
 		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(v, page, firstPage))
 }
 
 // contentHeader renders the lines above the page body, without the outline.
 // The Bytes line always shows absolute document offsets and the percentage of
 // the view's range covered so far.
-func contentHeader(v view, url string, start, end, total int, status CacheStatus) string {
+func contentHeader(v view, url, label string, start, end, total int, status CacheStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
+	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	pct := 100
 	if span := v.to - v.from; span > 0 {

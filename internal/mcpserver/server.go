@@ -83,10 +83,11 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  fetchToolName,
 		Title: "DeepSeek URL Fetch (supplementary)",
-		Description: "SUPPLEMENTARY URL reader backed by DeepSeek. Converts one http(s) page to Markdown. Use ONLY when local fetching fails " +
+		Description: "SUPPLEMENTARY URL reader backed by DeepSeek. Converts http(s) pages to Markdown. Use ONLY when local fetching fails " +
 			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs. " +
 			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
-			"that offset to continue from the cached copy (no extra fetch cost). mode=outline lists the page's headings with byte ranges and " +
+			"that offset to continue from the cached copy (no extra fetch cost). urls fetches up to 5 pages in one call and splits the budget " +
+			"evenly between them; give either url or urls. mode=outline lists the page's headings with byte ranges and " +
 			"sizes instead of page text; mode=passages (or question without mode) returns the passages that best match question=\"<text>\" " +
 			"(topk 1-5, default 3); mode=summary returns a short extractive digest (lead paragraph, outline and matching passages, at most " +
 			"3000 bytes); outline, passages and summary ignore offset. section=\"<heading or path>\" reads only that section. max_bytes can " +

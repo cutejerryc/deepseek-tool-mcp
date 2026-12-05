@@ -34,7 +34,7 @@ func summaryDocument(t *testing.T) view {
 func TestRenderSummaryExtractive(t *testing.T) {
 	v := summaryDocument(t)
 
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", 18000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", 18000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestRenderSummaryExtractive(t *testing.T) {
 		}
 	}
 
-	focused, err := renderSummary(context.Background(), v, "https://a.example", "install", 18000, CacheFresh, nil)
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 18000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(focused): %v", err)
 	}
@@ -71,7 +71,7 @@ func TestRenderSummaryExtractive(t *testing.T) {
 		t.Errorf("focused summary is %d bytes, over the 3000-byte cap", len(focused))
 	}
 
-	small, err := renderSummary(context.Background(), v, "https://a.example", "", 2000, CacheFresh, nil)
+	small, err := renderSummary(context.Background(), v, "https://a.example", "", "", 2000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(small budget): %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRenderSummaryFooterVariants(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", 3000, CacheFresh, nil)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -131,7 +131,7 @@ func TestRenderSummaryFooterQuotesSectionVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveView: %v", err)
 	}
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
 
 	// Positive control: the question matches the body of Guide > Setup, so a
 	// whole-document summary must show that outside heading path.
-	whole, err := renderSummary(context.Background(), documentView(doc), "https://a.example", question, 3000, CacheFresh, nil)
+	whole, err := renderSummary(context.Background(), documentView(doc), "https://a.example", "", question, 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("whole-document summary: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
 		t.Fatalf("whole-document summary with %q does not show the outside section path:\n%s", question, whole)
 	}
 
-	text, err := renderSummary(context.Background(), part, "https://a.example", question, 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), part, "https://a.example", "", question, 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 		t.Errorf("summary missing %q:\n%s", want, text)
 	}
 
-	focused, err := renderSummary(context.Background(), v, "https://a.example", "install", 3000, CacheFresh, nil)
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(focused): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 
 func TestRenderSummaryMatchesBeforeOutline(t *testing.T) {
 	v := summaryDocument(t)
-	text, err := renderSummary(context.Background(), v, "https://a.example", "install", 1000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 1000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -261,11 +261,11 @@ func TestRenderSummaryTwoMatchesRespectCaps(t *testing.T) {
 		return texts
 	}
 
-	large, err := renderSummary(context.Background(), v, "https://a.example", "install", 18000, CacheFresh, nil)
+	large, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 18000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 18000): %v", err)
 	}
-	capped, err := renderSummary(context.Background(), v, "https://a.example", "install", 3000, CacheFresh, nil)
+	capped, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 3000): %v", err)
 	}
@@ -287,7 +287,7 @@ func TestRenderSummaryTwoMatchesRespectCaps(t *testing.T) {
 
 	// A tighter budget drops one passage; the remaining one still gets the
 	// 300-byte minimum.
-	tight, err := renderSummary(context.Background(), v, "https://a.example", "install", 800, CacheFresh, nil)
+	tight, err := renderSummary(context.Background(), v, "https://a.example", "", "install", 800, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 800): %v", err)
 	}
@@ -317,7 +317,7 @@ func TestRenderSummaryMatchesUseFullQuestion(t *testing.T) {
 	// The matching word sits after the 200-byte echo cap; ranking must still
 	// use the whole question.
 	question := strings.Repeat("x", 220) + " install"
-	text, err := renderSummary(context.Background(), v, "https://a.example", question, 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", question, 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 			v := summaryDocument(t)
 			prevNeed := 0
 			for budget := 1; budget <= 400; budget++ {
-				text, err := renderSummary(context.Background(), v, "https://a.example", question, budget, CacheFresh, nil)
+				text, err := renderSummary(context.Background(), v, "https://a.example", "", question, budget, CacheFresh, nil)
 				if err == nil {
 					if len(text) > budget {
 						t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
@@ -371,7 +371,7 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 				}
 				prevNeed = tooSmall.Need
 
-				retry, err := renderSummary(context.Background(), v, "https://a.example", question, tooSmall.Need, CacheFresh, nil)
+				retry, err := renderSummary(context.Background(), v, "https://a.example", "", question, tooSmall.Need, CacheFresh, nil)
 				if err != nil {
 					t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 				}
@@ -400,7 +400,7 @@ func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, url, "", 1000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, url, "", "", 1000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -422,7 +422,7 @@ func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
 		t.Errorf("continue offset = %d, want it before the lead page end %d", offset, summaryLeadBytes)
 	}
 
-	cont, err := renderContent(documentView(doc), url, offset, 1000, CacheFresh)
+	cont, err := renderContent(documentView(doc), url, "", offset, 1000, CacheFresh)
 	if err != nil {
 		t.Fatalf("continue at %d: %v", offset, err)
 	}
@@ -453,7 +453,7 @@ func TestRenderSummaryContinueOffsetAfterLeadingNewlines(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, url, "", 1000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, url, "", "", 1000, CacheFresh, nil)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -473,7 +473,7 @@ func TestRenderSummaryContinueOffsetAfterLeadingNewlines(t *testing.T) {
 			if !strings.HasPrefix(md[len(tt.prefix):], lead) {
 				t.Errorf("printed lead is not the source after the %q prefix", tt.prefix)
 			}
-			cont, err := renderContent(documentView(doc), url, offset, 1000, CacheFresh)
+			cont, err := renderContent(documentView(doc), url, "", offset, 1000, CacheFresh)
 			if err != nil {
 				t.Fatalf("continue at %d: %v", offset, err)
 			}
@@ -497,7 +497,7 @@ func TestRenderSummaryPrintsWholeLead(t *testing.T) {
 	}
 	whole := strings.Repeat("x", 1200)
 	for _, budget := range []int{1320, 1330, 1340} {
-		text, err := renderSummary(context.Background(), v, url, "", budget, CacheFresh, nil)
+		text, err := renderSummary(context.Background(), v, url, "", "", budget, CacheFresh, nil)
 		if err != nil {
 			t.Fatalf("budget %d: %v", budget, err)
 		}
@@ -521,7 +521,7 @@ func TestRenderSummaryCutLeadAtRangeEndOffersContinue(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, url, "", 500, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, url, "", "", 500, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -564,7 +564,7 @@ func TestRenderSummaryCapsMatchesEcho(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, "https://a.example", tt.question, 3000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", tt.question, 3000, CacheFresh, nil)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -619,7 +619,7 @@ func TestRenderSummaryCutsAreUTF8Safe(t *testing.T) {
 				t.Fatalf("resolveView: %v", err)
 			}
 			for _, budget := range tt.budgets {
-				text, err := renderSummary(context.Background(), v, "https://a.example", tt.question, budget, CacheFresh, nil)
+				text, err := renderSummary(context.Background(), v, "https://a.example", "", tt.question, budget, CacheFresh, nil)
 				if err != nil {
 					t.Fatalf("budget %d: %v", budget, err)
 				}

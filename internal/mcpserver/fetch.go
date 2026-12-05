@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/deepseek"
@@ -21,18 +22,22 @@ const (
 	defaultMaxChars = 60000
 	minMaxChars     = 1000
 	maxMaxChars     = 200000
+
+	maxBatchURLs     = 5 // URLs one deepseek_fetch call accepts
+	batchConcurrency = 3 // fetches one deepseek_fetch call runs at a time
 )
 
 // FetchInput is the input schema of deepseek_fetch.
 type FetchInput struct {
-	URL      string `json:"url,omitempty" jsonschema:"Absolute http(s) URL to read (maximum 8192 characters)."`
-	Offset   *int   `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0. Ignored by mode=outline, mode=passages and mode=summary."`
-	MaxBytes *int   `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
-	MaxChars *int   `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
-	Mode     string `json:"mode,omitempty" jsonschema:"content (default), outline, passages or summary. Omitting mode selects passages when question is given."`
-	Section  string `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
-	Question string `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: also list the matching passages."`
-	TopK     *int   `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
+	URL      string   `json:"url,omitempty" jsonschema:"Absolute http(s) URL to read (maximum 8192 characters). Give either url or urls."`
+	URLs     []string `json:"urls,omitempty" jsonschema:"Up to 5 URLs fetched in one call. The output budget is split equally between them. Give either url or urls."`
+	Offset   *int     `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0. Ignored by mode=outline, mode=passages and mode=summary."`
+	MaxBytes *int     `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
+	MaxChars *int     `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
+	Mode     string   `json:"mode,omitempty" jsonschema:"content (default), outline, passages or summary. Omitting mode selects passages when question is given."`
+	Section  string   `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
+	Question string   `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: also list the matching passages."`
+	TopK     *int     `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
 }
 
 // fetchMode selects which view of a fetched document deepseek_fetch returns.
@@ -53,6 +58,15 @@ type fetchOptions struct {
 	section  string
 	question string
 	topk     int
+	urls     []string
+}
+
+// batchItem is one URL of a deepseek_fetch call and what its fetch produced.
+type batchItem struct {
+	url    string
+	doc    *markdown.Doc // nil when err is not nil
+	status CacheStatus
+	err    error
 }
 
 // parseFetchOptions validates the call's options and fills in the defaults.
@@ -126,47 +140,131 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 	}, nil
 }
 
+// parseURLList returns the URLs of a deepseek_fetch call in request order. A
+// call gives either url or urls, not both; urls accepts at most maxBatchURLs
+// entries. Every URL must pass validateURL, and duplicate cache keys keep only
+// their first occurrence.
+func parseURLList(in FetchInput) ([]string, error) {
+	url := strings.TrimSpace(in.URL)
+	if url != "" && len(in.URLs) > 0 {
+		return nil, errors.New("give either url or urls, not both")
+	}
+	raw := in.URLs
+	if len(raw) == 0 {
+		if url == "" {
+			return nil, errors.New("give url or urls")
+		}
+		raw = []string{url}
+	}
+	if len(raw) > maxBatchURLs {
+		return nil, fmt.Errorf("urls accepts at most %d URLs", maxBatchURLs)
+	}
+
+	urls := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, value := range raw {
+		value = strings.TrimSpace(value)
+		if err := validateURL(value); err != nil {
+			return nil, fmt.Errorf("invalid url %q: %w", value, err)
+		}
+		key := normalizeCacheKey(value)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		urls = append(urls, value)
+	}
+	return urls, nil
+}
+
 // makeFetchHandler returns the deepseek_fetch handler. Documents are loaded
 // through cache, so a continuation with offset does not fetch the page again.
 func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logger *log.Logger) mcp.ToolHandlerFor[FetchInput, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in FetchInput) (*mcp.CallToolResult, any, error) {
-		rawURL := strings.TrimSpace(in.URL)
-		if err := validateURL(rawURL); err != nil {
+		urls, err := parseURLList(in)
+		if err != nil {
 			return nil, nil, err
 		}
+		batch := len(in.URLs) > 0
 
 		opts, err := parseFetchOptions(in, cfg)
 		if err != nil {
 			return nil, nil, err
+		}
+		opts.urls = urls
+		if len(opts.urls) > 1 {
+			if share := opts.budget / len(opts.urls); share < MinCallBytes {
+				return nil, nil, fmt.Errorf("budget %d bytes split across %d URLs leaves %d bytes each (minimum %d); use fewer URLs or raise max_bytes",
+					opts.budget, len(opts.urls), share, MinCallBytes)
+			}
 		}
 
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(ctx, cfg.FetchDeadline)
 		defer cancel()
 
-		doc, status, err := loadDocument(ctx, client, cache, rawURL)
-		if err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				logger.Printf("tool=%s error=deadline elapsed=%s", fetchToolName, time.Since(start).Round(time.Millisecond))
-				return nil, nil, fmt.Errorf("deepseek_fetch did not finish within %s (DEEPSEEK_FETCH_DEADLINE_SECONDS); retry this URL alone or raise the deadline", cfg.FetchDeadline)
-			}
-			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
-			return nil, nil, toolFailure(fetchToolName, err)
+		items := fetchMany(ctx, client, cache, opts.urls)
+		if ctx.Err() == context.DeadlineExceeded && anyItemError(items) {
+			logger.Printf("tool=%s error=deadline elapsed=%s", fetchToolName, time.Since(start).Round(time.Millisecond))
+			return nil, nil, fmt.Errorf("deepseek_fetch did not finish within %s (DEEPSEEK_FETCH_DEADLINE_SECONDS); retry this URL alone or raise the deadline", cfg.FetchDeadline)
 		}
 
-		text, err := renderDocument(ctx, doc, rawURL, opts, status)
+		text, err := renderBatch(ctx, items, opts, batch)
 		if err != nil {
 			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
 			return nil, nil, err
 		}
 
-		logger.Printf("tool=%s url_host=%s offset=%d budget=%d bytes=%d status=%s elapsed=%s",
-			fetchToolName, urlHost(rawURL), opts.offset, opts.budget, len(text), status, time.Since(start).Round(time.Millisecond))
+		if len(items) == 1 {
+			logger.Printf("tool=%s url_host=%s offset=%d budget=%d bytes=%d status=%s elapsed=%s",
+				fetchToolName, urlHost(items[0].url), opts.offset, opts.budget, len(text), items[0].status, time.Since(start).Round(time.Millisecond))
+		} else {
+			logger.Printf("tool=%s urls=%d budget=%d bytes=%d elapsed=%s",
+				fetchToolName, len(items), opts.budget, len(text), time.Since(start).Round(time.Millisecond))
+		}
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		}, nil, nil
 	}
+}
+
+// fetchMany loads every URL, running at most batchConcurrency fetches at a
+// time. Items come back in request order; each goroutine writes only its own
+// item and reads only its own URL, so the slice needs no lock. The client and
+// the cache are safe for concurrent use.
+func fetchMany(ctx context.Context, client *deepseek.Client, cache *docCache, urls []string) []batchItem {
+	items := make([]batchItem, len(urls))
+	for i, url := range urls {
+		items[i].url = url
+	}
+
+	sem := make(chan struct{}, batchConcurrency)
+	var wg sync.WaitGroup
+	for i := range urls {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			doc, status, err := loadDocument(ctx, client, cache, urls[i])
+			items[i].doc = doc
+			items[i].status = status
+			items[i].err = err
+		}(i)
+	}
+	wg.Wait()
+	return items
+}
+
+// anyItemError reports whether any fetched item failed.
+func anyItemError(items []batchItem) bool {
+	for _, item := range items {
+		if item.err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // loadDocument returns the parsed document for rawURL, served from cache while

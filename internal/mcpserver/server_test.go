@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,7 +85,7 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				URL string `json:"url"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body.URL == "https://example.com/page" || strings.HasPrefix(body.URL, "https://example.com/long/") {
+			if body.URL == "https://example.com/page" || body.URL == "https://example.com/page2" || strings.HasPrefix(body.URL, "https://example.com/long/") {
 				_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
 				return
 			}
@@ -152,6 +153,81 @@ func callTool(t *testing.T, session *mcp.ClientSession, name string, args map[st
 	return res
 }
 
+func TestParseURLList(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      FetchInput
+		want    []string
+		wantErr []string
+	}{
+		{
+			name: "single url",
+			in:   FetchInput{URL: " https://a.example "},
+			want: []string{"https://a.example"},
+		},
+		{
+			name: "duplicates keep the first",
+			in:   FetchInput{URLs: []string{"https://a.example", "https://b.example", "https://a.example"}},
+			want: []string{"https://a.example", "https://b.example"},
+		},
+		{
+			name: "duplicates share a normalized key",
+			in:   FetchInput{URLs: []string{"https://A.example/x", "https://a.example/x#frag"}},
+			want: []string{"https://A.example/x"},
+		},
+		{
+			name:    "neither",
+			in:      FetchInput{},
+			wantErr: []string{"give url or urls"},
+		},
+		{
+			name:    "empty urls",
+			in:      FetchInput{URLs: []string{}},
+			wantErr: []string{"give url or urls"},
+		},
+		{
+			name:    "both",
+			in:      FetchInput{URL: "https://a.example", URLs: []string{"https://b.example"}},
+			wantErr: []string{"give either url or urls, not both"},
+		},
+		{
+			name: "six urls",
+			in: FetchInput{URLs: []string{
+				"https://a.example", "https://b.example", "https://c.example",
+				"https://d.example", "https://e.example", "https://f.example",
+			}},
+			wantErr: []string{"urls accepts at most 5 URLs"},
+		},
+		{
+			name:    "invalid scheme",
+			in:      FetchInput{URLs: []string{"https://a.example", "ftp://x"}},
+			wantErr: []string{"ftp://x", "must use http or https"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := parseURLList(tt.in)
+			if len(tt.wantErr) > 0 {
+				if err == nil {
+					t.Fatalf("parseURLList = %v, want an error containing %q", got, tt.wantErr)
+				}
+				for _, want := range tt.wantErr {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("parseURLList error = %q, want one containing %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseURLList: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("parseURLList = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMCPToolsEndToEnd(t *testing.T) {
 	_, apiServer := newFakeAPI(t)
 	session := newTestSession(t, newTestClient(t, apiServer.URL))
@@ -172,6 +248,13 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 				for _, want := range []string{"hard filters", "without a publish date"} {
 					if !strings.Contains(tool.Description, want) {
 						t.Errorf("search description missing %q:\n%s", want, tool.Description)
+					}
+				}
+			}
+			if tool.Name == fetchToolName {
+				for _, want := range []string{"urls fetches up to 5 pages", "splits the budget evenly"} {
+					if !strings.Contains(tool.Description, want) {
+						t.Errorf("fetch description missing %q:\n%s", want, tool.Description)
 					}
 				}
 			}
@@ -533,6 +616,86 @@ func TestMCPFetch(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("error text missing %q:\n%s", want, text)
 			}
+		}
+	})
+}
+
+func TestMCPFetchBatch(t *testing.T) {
+	t.Run("failed URL becomes an error entry", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls": []string{
+				"https://example.com/page",
+				"https://example.com/missing",
+				"https://example.com/page2",
+			},
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		for _, want := range []string{
+			"## [1/3] ",
+			"## [2/3] https://example.com/missing",
+			"ERROR: deepseek_fetch failed",
+			"use local fetching instead",
+			"## [3/3] ",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("fetch text missing %q:\n%s", want, text)
+			}
+		}
+		if len(text) > 18000 {
+			t.Errorf("batch is %d bytes, over the 18000-byte budget", len(text))
+		}
+		if got := api.fetchCalls.Load(); got != 3 {
+			t.Errorf("fetch called %d times, want 3", got)
+		}
+	})
+
+	t.Run("duplicate URLs are fetched once", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls": []string{"https://example.com/page", "https://example.com/page"},
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "## [1/1] ") {
+			t.Errorf("fetch text missing %q:\n%s", "## [1/1] ", text)
+		}
+		if got := api.fetchCalls.Load(); got != 1 {
+			t.Errorf("fetch called %d times, want 1", got)
+		}
+	})
+
+	t.Run("budget split below the minimum", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls": []string{
+				"https://example.com/page1",
+				"https://example.com/page2",
+				"https://example.com/page3",
+				"https://example.com/page4",
+				"https://example.com/page5",
+			},
+			"max_bytes": 2000,
+		})
+		if !res.IsError {
+			t.Fatal("expected a tool error for five URLs at 2000 bytes")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "leaves 400 bytes each") {
+			t.Errorf("error text = %q", text)
+		}
+		if got := api.fetchCalls.Load(); got != 0 {
+			t.Errorf("fetch called %d times, want 0", got)
 		}
 	})
 }
