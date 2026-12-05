@@ -26,46 +26,139 @@ const (
 	outlineFooterPrefix = "Start reading at a byte offset: offset="
 )
 
-// renderDocument renders the view of doc selected by opts.mode. The context is
-// not used yet; later modes need it for model calls.
+// view is the part of a document one call reads: the whole document when
+// section is empty, otherwise one section. from and to are absolute byte
+// offsets into the document's Markdown.
+type view struct {
+	doc      *markdown.Doc
+	from, to int
+	section  string // heading path when limited to a section, otherwise ""
+}
+
+// resolveView returns the view of doc selected by section. An empty section
+// selects the whole document.
+func resolveView(doc *markdown.Doc, section string) (view, error) {
+	section = strings.TrimSpace(section)
+	if section == "" {
+		return view{doc: doc, to: doc.ContentEnd()}, nil
+	}
+	sec, err := doc.ResolveSection(section)
+	if err != nil {
+		return view{}, err
+	}
+	to := sec.End
+	if contentEnd := doc.ContentEnd(); to > contentEnd {
+		to = contentEnd
+	}
+	return view{doc: doc, from: sec.Start, to: to, section: sec.Heading.Path}, nil
+}
+
+// scope names the part of the document the view covers.
+func (v view) scope() string {
+	if v.section == "" {
+		return "document"
+	}
+	return "section"
+}
+
+// contentEnd returns the end of the last block in the view, capped at to: the
+// offset at which the view's readable content ends.
+func (v view) contentEnd() int {
+	end := v.from
+	for _, block := range v.doc.Blocks {
+		if block.Start >= v.to {
+			break
+		}
+		if block.End > end {
+			end = block.End
+		}
+	}
+	if end > v.to {
+		end = v.to
+	}
+	return end
+}
+
+// sections returns the sections whose headings start inside the view, in
+// order of appearance.
+func (v view) sections() []markdown.Section {
+	var sections []markdown.Section
+	for _, section := range v.doc.Sections {
+		if section.Start >= v.from && section.Start < v.to {
+			sections = append(sections, section)
+		}
+	}
+	return sections
+}
+
+// blocks returns the blocks that start inside the view, in order of
+// appearance.
+func (v view) blocks() []markdown.Block {
+	var blocks []markdown.Block
+	for _, block := range v.doc.Blocks {
+		if block.Start >= v.from && block.Start < v.to {
+			blocks = append(blocks, block)
+		}
+	}
+	return blocks
+}
+
+// renderDocument renders the view of doc selected by opts.mode and
+// opts.section. The context is not used yet; later modes need it for model
+// calls.
 func renderDocument(ctx context.Context, doc *markdown.Doc, url string, opts fetchOptions, status CacheStatus) (string, error) {
+	v, err := resolveView(doc, opts.section)
+	if err != nil {
+		return "", err
+	}
 	switch opts.mode {
 	case modeOutline:
-		return renderOutline(doc, url, opts.budget, status)
+		return renderOutline(v, url, opts.budget, status)
 	default:
-		return renderContent(doc, url, opts.offset, opts.budget, status)
+		return renderContent(v, url, opts.offset, opts.budget, status)
 	}
 }
 
-// renderOutline renders doc as a list of its headings with section byte ranges,
-// sizes and line numbers. A document without headings lists the openings of its
-// blocks instead. The result never exceeds budget bytes.
-func renderOutline(doc *markdown.Doc, url string, budget int, status CacheStatus) (string, error) {
-	header := outlineHeader(doc, url, status)
+// renderOutline renders the headings in v with section byte ranges, sizes and
+// line numbers. A view without headings lists the openings of its blocks
+// instead. The result never exceeds budget bytes.
+func renderOutline(v view, url string, budget int, status CacheStatus) (string, error) {
+	sections := v.sections()
 	var lines []string
 	var starts []int
 	var note func(int) string
-	if len(doc.Sections) == 0 {
-		header += "\n\n" + outlineNoHeadings
-		for _, block := range doc.Blocks {
-			lines = append(lines, fmt.Sprintf("- [%d–%d] %s", block.Start, block.End, outlineBlockOpening(doc, block)))
+	firstPath := ""
+	if len(sections) == 0 {
+		for _, block := range v.blocks() {
+			lines = append(lines, fmt.Sprintf("- [%d–%d] %s", block.Start, block.End, outlineBlockOpening(v.doc, block)))
 			starts = append(starts, block.Start)
 		}
 		note = func(n int) string {
 			return fmt.Sprintf("… (+%d more blocks not shown; raise max_bytes)", n)
 		}
 	} else {
-		for _, section := range doc.Sections {
+		for _, section := range sections {
 			lines = append(lines, outlineHeadingLine(section))
 			starts = append(starts, section.Start)
 		}
+		firstPath = sections[0].Heading.Path
 		note = func(n int) string {
 			return fmt.Sprintf("… (+%d more headings not shown; raise max_bytes or list a section)", n)
 		}
 	}
 
+	header := outlineHeader(v, url, len(sections), status)
+	if len(sections) == 0 {
+		header += "\n\n" + outlineNoHeadings
+	}
+
+	// The footer offers a section jump when the list has a heading; otherwise
+	// it only offers a byte offset.
 	footer := func(next int) string {
-		return fmt.Sprintf("%s%d.", outlineFooterPrefix, next)
+		if firstPath == "" {
+			return fmt.Sprintf("%s%d.", outlineFooterPrefix, next)
+		}
+		return fmt.Sprintf("Read a section: section=%q, or start from a byte offset: offset=%d.", firstPath, next)
 	}
 	if len(lines) == 0 {
 		out := header + "\n\n" + footer(0)
@@ -131,11 +224,11 @@ func renderOutline(doc *markdown.Doc, url string, budget int, status CacheStatus
 }
 
 // outlineHeader renders the lines above an outline list.
-func outlineHeader(doc *markdown.Doc, url string, status CacheStatus) string {
+func outlineHeader(v view, url string, headings int, status CacheStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", contentTitle(doc.Title))
+	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", url)
-	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", doc.ContentEnd(), doc.LineCount(), len(doc.Sections))
+	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", v.doc.ContentEnd(), v.doc.LineCount(), headings)
 	writeRefetchNote(&b, status)
 	return b.String()
 }
@@ -157,22 +250,37 @@ func outlineBlockOpening(doc *markdown.Doc, block markdown.Block) string {
 	return truncateBytes(strings.Join(strings.Fields(doc.Markdown[block.Start:block.End]), " "), outlineOpeningBytes)
 }
 
-// renderContent renders one page of doc as the text the model reads: a header,
+// renderContent renders one page of v as the text the model reads: a header,
 // the body between two rules, and a footer that says how to continue. The
-// result never exceeds budget bytes. offset is a byte offset into the document
-// content.
-func renderContent(doc *markdown.Doc, url string, offset, budget int, status CacheStatus) (string, error) {
+// result never exceeds budget bytes. offset is a byte offset into the
+// document; 0 starts at the beginning of the view.
+func renderContent(v view, url string, offset, budget int, status CacheStatus) (string, error) {
+	doc := v.doc
 	total := doc.ContentEnd()
 
-	// A whole document that fits needs neither an outline nor a footer.
+	if v.scope() == "document" {
+		if offset > total {
+			return "", fmt.Errorf("offset %d is beyond the end of the document (%d bytes)", offset, total)
+		}
+	} else if offset != 0 && (offset < v.from || offset > v.to) {
+		return "", fmt.Errorf("offset %d is outside section %q (%d–%d bytes)", offset, v.section, v.from, v.to)
+	}
+
+	firstPage := offset == 0
+	if firstPage && v.scope() == "section" {
+		offset = v.from
+	}
+
+	// A whole document that fits needs neither an outline nor a footer. A
+	// section page always has one.
 	wholeNeed := -1
-	if offset == 0 {
+	if v.scope() == "document" && firstPage {
 		if page, ok := wholeDocumentPage(doc, total); ok {
 			body := page.Text
 			if total == 0 {
 				body = emptyContent
 			}
-			out := contentHeader(doc, url, page.Start, page.End, total, status) +
+			out := contentHeader(v, url, page.Start, page.End, total, status) +
 				headerBodyRule + body + bodyFooterRule
 			wholeNeed = len(out)
 			if wholeNeed <= budget {
@@ -182,25 +290,25 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 	}
 
 	outlineLine := ""
-	if offset == 0 {
-		outlineLine = compactOutline(doc)
+	if firstPage {
+		outlineLine = compactOutline(v)
 	}
 
 	// The smallest page that shows text fixes the floor of the budget: its
 	// header and footer, including the split note and the Next digits, are the
 	// ones a retry at Need prints. The outline is not part of that floor.
-	minPage, minLimit, minOK := minimalPage(doc, offset, total)
+	minPage, minLimit, minOK := minimalPage(v, offset)
 	minBodyLen := minBodyBytes(total)
 	if minOK && total > 0 && len(minPage.Text) > minBodyLen {
 		minBodyLen = len(minPage.Text)
 	}
 	minNeed := 0
 	if minOK {
-		minNeed = contentOverhead(doc, url, minPage, total, status) + minBodyLen
+		minNeed = contentOverhead(v, url, minPage, total, status) + minBodyLen
 	} else {
 		// The offset is not on a character boundary: no page starts there.
-		empty := markdown.Page{Start: offset, End: offset, Next: total, Total: total}
-		minNeed = contentOverhead(doc, url, empty, total, status) + 1
+		empty := markdown.Page{Start: offset, End: offset, Next: v.to, Total: total}
+		minNeed = contentOverhead(v, url, empty, total, status) + 1
 	}
 	// A first page may be cheaper without the footer than any paged one.
 	if wholeNeed >= 0 && wholeNeed < minNeed {
@@ -211,7 +319,7 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 	slot := minBodyBytes(total)
 
 	layout := func(page markdown.Page, line string) (out string, avail, bodyLen int) {
-		out, overhead, bodyLen := buildPage(doc, url, total, budget, status, line, page)
+		out, overhead, bodyLen := buildPage(v, url, total, budget, status, line, page)
 		return out, budget - overhead, bodyLen
 	}
 
@@ -227,10 +335,10 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 		}
 		seen[limit] = true
 
-		page, ok := pageAt(doc, offset, total, limit)
+		page, ok := pageAt(v, offset, limit)
 		if !ok {
 			// The limit cannot hold one whole character; this is never the
-			// end of the document.
+			// end of the range.
 			if !minOK || budget < minNeed {
 				return "", &BudgetTooSmallError{Budget: budget, Need: minNeed}
 			}
@@ -298,20 +406,49 @@ func wholeDocumentPage(doc *markdown.Doc, total int) (markdown.Page, bool) {
 
 // pageAt returns the page that starts at offset and reports whether one
 // exists. ok is false when offset is before the content end but limit cannot
-// hold one whole character; that is not the end of the document.
-func pageAt(doc *markdown.Doc, offset, total, limit int) (markdown.Page, bool) {
-	if offset >= total {
+// hold one whole character; that is not the end of the range. An offset with
+// nothing readable left in the range is the empty end page.
+func pageAt(v view, offset, limit int) (markdown.Page, bool) {
+	total := v.doc.ContentEnd()
+	if offset >= v.to {
 		return markdown.Page{Start: offset, End: offset, Next: -1, Total: total}, true
 	}
-	return doc.ContentPage(offset, total, limit)
+	start := snapForward(v.doc.Markdown, offset)
+	if start >= v.to || start >= v.contentEnd() {
+		return markdown.Page{Start: start, End: v.to, Next: -1, Total: total}, true
+	}
+	page, ok := v.doc.ContentPage(offset, v.to, limit)
+	if !ok {
+		return markdown.Page{}, false
+	}
+	return finishPage(v, page), true
+}
+
+// finishPage extends a page that consumed the last block of the view to the
+// end of the range, so the footer reports the end of the document or section
+// instead of a next page that holds only blank space.
+func finishPage(v view, page markdown.Page) markdown.Page {
+	if page.Next == -1 || page.End < v.contentEnd() {
+		return page
+	}
+	page.Text = strings.Trim(v.doc.Markdown[page.Start:v.to], "\r\n")
+	page.End = v.to
+	page.Next = -1
+	page.Split = false
+	return page
 }
 
 // minimalPage returns the smallest page at offset that shows at least one byte
 // of text, the body limit that produces it, and whether such a page exists.
 // The end of the content is the empty end page.
-func minimalPage(doc *markdown.Doc, offset, total int) (markdown.Page, int, bool) {
-	if offset >= total {
+func minimalPage(v view, offset int) (markdown.Page, int, bool) {
+	total := v.doc.ContentEnd()
+	if offset >= v.to {
 		return markdown.Page{Start: offset, End: offset, Next: -1, Total: total}, 0, true
+	}
+	start := snapForward(v.doc.Markdown, offset)
+	if start >= v.to || start >= v.contentEnd() {
+		return markdown.Page{Start: start, End: v.to, Next: -1, Total: total}, 0, true
 	}
 
 	// The smallest text page starts at the first rune of the next block. A
@@ -322,9 +459,12 @@ func minimalPage(doc *markdown.Doc, offset, total int) (markdown.Page, int, bool
 	for l := 1; l <= utf8.UTFMax; l++ {
 		candidates = append(candidates, l)
 	}
-	for _, block := range doc.Blocks {
+	for _, block := range v.doc.Blocks {
 		if block.End <= offset {
 			continue
+		}
+		if block.Start >= v.to {
+			break
 		}
 		gap := block.Start - offset
 		if gap < 0 {
@@ -344,11 +484,19 @@ func minimalPage(doc *markdown.Doc, offset, total int) (markdown.Page, int, bool
 			continue
 		}
 		prev = limit
-		if page, ok := doc.ContentPage(offset, total, limit); ok && page.Text != "" {
+		if page, ok := pageAt(v, offset, limit); ok && page.Text != "" {
 			return page, limit, true
 		}
 	}
 	return markdown.Page{}, 0, false
+}
+
+// snapForward returns the first UTF-8 boundary at or after i.
+func snapForward(s string, i int) int {
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
 }
 
 // minBodyBytes returns the least amount of room the layout must leave for the
@@ -363,9 +511,9 @@ func minBodyBytes(total int) int {
 // buildPage renders page with its header, footer and, when it fits, outline.
 // It returns the text, the size of everything outside the body and the body
 // length.
-func buildPage(doc *markdown.Doc, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page) (out string, overhead, bodyLen int) {
-	header := contentHeader(doc, url, page.Start, page.End, total, status)
-	footer := contentFooter(page)
+func buildPage(v view, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page) (out string, overhead, bodyLen int) {
+	header := contentHeader(v, url, page.Start, page.End, total, status)
+	footer := contentFooter(v, page)
 	outline := ""
 	if outlineLine != "" &&
 		len(header)+1+len(outlineLine)+len(headerBodyRule)+1+len(bodyFooterRule)+len(footer) <= budget {
@@ -391,21 +539,26 @@ func buildPage(doc *markdown.Doc, url string, total, budget int, status CacheSta
 
 // contentOverhead returns the byte size of a page's header, rules and footer,
 // without the body and without the optional outline.
-func contentOverhead(doc *markdown.Doc, url string, page markdown.Page, total int, status CacheStatus) int {
-	return len(contentHeader(doc, url, page.Start, page.End, total, status)) +
-		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(page))
+func contentOverhead(v view, url string, page markdown.Page, total int, status CacheStatus) int {
+	return len(contentHeader(v, url, page.Start, page.End, total, status)) +
+		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(v, page))
 }
 
 // contentHeader renders the lines above the page body, without the outline.
-func contentHeader(doc *markdown.Doc, url string, start, end, total int, status CacheStatus) string {
+// The Bytes line always shows absolute document offsets and the percentage of
+// the view's range covered so far.
+func contentHeader(v view, url string, start, end, total int, status CacheStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", contentTitle(doc.Title))
+	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", url)
 	pct := 100
-	if total > 0 {
-		pct = int(int64(end) * 100 / int64(total))
+	if span := v.to - v.from; span > 0 {
+		pct = int(int64(end-v.from) * 100 / int64(span))
 	}
 	fmt.Fprintf(&b, "Bytes %d–%d of %d (%d%%)", start, end, total, pct)
+	if v.section != "" {
+		fmt.Fprintf(&b, "\nSection: %s", v.section)
+	}
 	writeRefetchNote(&b, status)
 	return b.String()
 }
@@ -429,29 +582,39 @@ func contentTitle(title string) string {
 
 // contentFooter renders the blank line and the lines after the page body. A
 // page cut inside a block notes the cut only when a next page exists.
-func contentFooter(page markdown.Page) string {
+func contentFooter(v view, page markdown.Page) string {
 	if page.Next == -1 {
+		if v.scope() == "section" {
+			return "\n\nEnd of section."
+		}
 		return "\n\nEnd of document."
 	}
 	lines := make([]string, 0, 2)
 	if page.Split {
 		lines = append(lines, splitNote)
 	}
-	lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
+	if v.scope() == "section" {
+		lines = append(lines, fmt.Sprintf("Next: offset=%d section=%q.", page.Next, v.section))
+	} else {
+		lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
+	}
 	return "\n\n" + strings.Join(lines, "\n")
 }
 
 // compactOutline returns the first page's outline line: the level 1 and 2
-// headings with their section byte ranges, in order of appearance, capped at
-// compactOutlineBytes including the hint about unlisted headings. It returns ""
-// when the document has no such heading or not even one entry fits.
-func compactOutline(doc *markdown.Doc) string {
+// headings inside v with their section byte ranges, in order of appearance,
+// capped at compactOutlineBytes including the hint about unlisted headings. It
+// returns "" when the view has no such heading or not even one entry fits.
+func compactOutline(v view) string {
 	const (
 		lead = "Outline: "
 		sep  = " · "
 	)
-	entries := make([]string, 0, len(doc.Sections))
-	for _, section := range doc.Sections {
+	entries := make([]string, 0, len(v.doc.Sections))
+	for _, section := range v.doc.Sections {
+		if section.Start < v.from || section.Start >= v.to {
+			continue
+		}
 		if section.Heading.Level > outlineMaxLevel {
 			continue
 		}

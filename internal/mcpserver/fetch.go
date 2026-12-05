@@ -30,6 +30,7 @@ type FetchInput struct {
 	MaxBytes *int   `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 	MaxChars *int   `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
 	Mode     string `json:"mode,omitempty" jsonschema:"content (default) or outline. outline lists headings with byte ranges and sizes instead of page text."`
+	Section  string `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
 }
 
 // fetchMode selects which view of a fetched document deepseek_fetch returns.
@@ -42,9 +43,10 @@ const (
 
 // fetchOptions holds the validated per-call options of deepseek_fetch.
 type fetchOptions struct {
-	offset int
-	budget int
-	mode   fetchMode
+	offset  int
+	budget  int
+	mode    fetchMode
+	section string
 }
 
 // parseFetchOptions validates the call's options and fills in the defaults.
@@ -79,7 +81,7 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 		return fetchOptions{}, errors.New("mode must be one of content, outline")
 	}
 
-	return fetchOptions{offset: offset, budget: budget, mode: mode}, nil
+	return fetchOptions{offset: offset, budget: budget, mode: mode, section: in.Section}, nil
 }
 
 // makeFetchHandler returns the deepseek_fetch handler. Documents are loaded
@@ -108,10 +110,6 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 			}
 			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
 			return nil, nil, toolFailure(fetchToolName, err)
-		}
-
-		if total := doc.ContentEnd(); opts.offset > total {
-			return nil, nil, fmt.Errorf("offset %d is beyond the end of the document (%d bytes)", opts.offset, total)
 		}
 
 		text, err := renderDocument(ctx, doc, rawURL, opts, status)

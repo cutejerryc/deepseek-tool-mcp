@@ -78,7 +78,7 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs. " +
 			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
 			"that offset to continue from the cached copy (no extra fetch cost). mode=outline lists the page's headings with byte ranges and " +
-			"sizes instead of page text. max_bytes can only lower the configured budget (default 18000, " +
+			"sizes instead of page text; section=\"<heading or path>\" reads only that section. max_bytes can only lower the configured budget (default 18000, " +
 			"minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek URL Fetch (supplementary)",

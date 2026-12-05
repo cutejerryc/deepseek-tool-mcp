@@ -84,6 +84,10 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
 				return
 			}
+			if body.URL == "https://example.com/sections" {
+				_, _ = io.WriteString(w, `{"title":"Guide","content":"# Guide\n\nintro\n\n## Steps\n\nstep one\n\nstep two\n\n# API\n\napi text\n"}`)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":{"message":"not found","type":"not_found_error"}}`)
 		default:
@@ -325,6 +329,55 @@ func TestMCPFetch(t *testing.T) {
 			t.Fatal("expected tool error for an offset beyond the end")
 		}
 		if text := toolText(t, res); !strings.Contains(text, "offset 5000 is beyond the end of the document (2000 bytes)") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+
+	t.Run("section", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "section": "steps"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "Section: Guide > Steps") {
+			t.Errorf("fetch text missing the section header:\n%s", text)
+		}
+		if !strings.Contains(text, "step one") {
+			t.Errorf("fetch text missing the section body:\n%s", text)
+		}
+		if strings.Contains(text, "api text") {
+			t.Errorf("fetch text includes content after the section:\n%s", text)
+		}
+		if !strings.HasSuffix(text, "End of section.") {
+			t.Errorf("fetch text does not end the section:\n%s", text)
+		}
+	})
+
+	t.Run("section not found", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "section": "nope"})
+		if !res.IsError {
+			t.Fatal("expected tool error for an unknown section")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "not found") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+
+	t.Run("offset outside section", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "section": "guide", "offset": 99999})
+		if !res.IsError {
+			t.Fatal("expected tool error for an offset outside the section")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "outside section") {
 			t.Errorf("error text = %q", text)
 		}
 	})

@@ -12,9 +12,14 @@ import (
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
 
+// documentView returns the view of the whole document.
+func documentView(doc *markdown.Doc) view {
+	return view{doc: doc, to: doc.ContentEnd()}
+}
+
 func TestRenderContentWholeDocumentHasNoFooter(t *testing.T) {
 	doc := markdown.Parse("T", "hello\n\nworld\n")
-	text, err := renderContent(doc, "https://a.example", 0, 2000, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -42,7 +47,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 	md := "# One\n\n" + strings.Repeat("a", 300) + "\n\n# Two\n\n" + strings.Repeat("b", 300) + "\n"
 	doc := markdown.Parse("", md)
 
-	first, err := renderContent(doc, "https://a.example", 0, 600, CacheFresh)
+	first, err := renderContent(documentView(doc), "https://a.example", 0, 600, CacheFresh)
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
@@ -58,7 +63,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 		t.Errorf("first page is %d bytes, over the 600-byte budget", len(first))
 	}
 
-	later, err := renderContent(doc, "https://a.example", 315, 600, CacheHit)
+	later, err := renderContent(documentView(doc), "https://a.example", 315, 600, CacheHit)
 	if err != nil {
 		t.Fatalf("later page: %v", err)
 	}
@@ -74,7 +79,7 @@ func TestRenderContentOffsetAtEnd(t *testing.T) {
 	md := "# One\n\n" + strings.Repeat("a", 300) + "\n\n# Two\n\n" + strings.Repeat("b", 300) + "\n"
 	doc := markdown.Parse("", md)
 
-	text, err := renderContent(doc, "https://a.example", doc.ContentEnd(), 600, CacheHit)
+	text, err := renderContent(documentView(doc), "https://a.example", doc.ContentEnd(), 600, CacheHit)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -86,9 +91,109 @@ func TestRenderContentOffsetAtEnd(t *testing.T) {
 	}
 }
 
+func TestRenderContentSection(t *testing.T) {
+	doc := markdown.Parse("", sectionDoc)
+	part, err := resolveView(doc, "API > Quick start")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	short, err := renderContent(part, "https://a.example", 0, 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("short section: %v", err)
+	}
+	for _, want := range []string{"Section: API > Quick start", "## Quick start\n\nb"} {
+		if !strings.Contains(short, want) {
+			t.Errorf("short section missing %q:\n%s", want, short)
+		}
+	}
+	if want := "Outline: ## Quick start"; !strings.Contains(short, want) {
+		t.Errorf("short section outline missing %q:\n%s", want, short)
+	}
+	if strings.Contains(short, "# API") {
+		t.Errorf("short section outline lists its parent heading:\n%s", short)
+	}
+	if !strings.HasSuffix(short, "End of section.") {
+		t.Errorf("short section does not end:\n%s", short)
+	}
+	if strings.Contains(short, "## Reference") {
+		t.Errorf("short section includes the next section:\n%s", short)
+	}
+
+	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
+	part, err = resolveView(markdown.Parse("", longDoc), "API > Quick start")
+	if err != nil {
+		t.Fatalf("resolveView(long): %v", err)
+	}
+	text, err := renderContent(part, "https://a.example", 0, 1500, CacheFresh)
+	if err != nil {
+		t.Fatalf("long section: %v", err)
+	}
+	if len(text) > 1500 {
+		t.Errorf("long section page is %d bytes, over the 1500-byte budget:\n%s", len(text), text)
+	}
+	m := regexp.MustCompile(`Next: offset=(\d+) section="API > Quick start"\.$`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("long section page has no section continuation:\n%s", text)
+	}
+	next := mustAtoi(t, m[1])
+	header := regexp.MustCompile(`Bytes 7–(\d+) of`).FindStringSubmatch(text)
+	if header == nil {
+		t.Fatalf("long section page has no Bytes line starting at the section:\n%s", text)
+	}
+	if got := mustAtoi(t, header[1]); got != next {
+		t.Errorf("header end = %d, Next offset = %d, want equal", got, next)
+	}
+
+	// A continuation offset is absolute: the page starts there, not at the
+	// section start.
+	cont, err := renderContent(part, "https://a.example", next, 1500, CacheFresh)
+	if err != nil {
+		t.Fatalf("long section continuation: %v", err)
+	}
+	if want := fmt.Sprintf("Bytes %d–", next); !strings.Contains(cont, want) {
+		t.Errorf("continuation page missing %q:\n%s", want, cont)
+	}
+	if !strings.Contains(cont, "Section: API > Quick start") {
+		t.Errorf("continuation page is not marked with its section:\n%s", cont)
+	}
+}
+
+func TestRenderContentSectionOffsetOutside(t *testing.T) {
+	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
+	part, err := resolveView(markdown.Parse("", longDoc), "API > Quick start")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	text, err := renderContent(part, "https://a.example", part.to+10, 1500, CacheFresh)
+	if err == nil {
+		t.Fatalf("renderContent returned %q, want an error", text)
+	}
+	if !strings.Contains(err.Error(), `is outside section "API > Quick start"`) {
+		t.Errorf("error = %q, want the outside-section message", err)
+	}
+}
+
+func TestRenderContentOffsetInsideFinalRune(t *testing.T) {
+	// Offset 2 falls inside the three-byte 字, whose next boundary is the
+	// content end: nothing is left to read.
+	doc := markdown.Parse("", "a字")
+	text, err := renderContent(documentView(doc), "https://a.example", 2, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	if want := "Bytes 4–4 of 4 (100%)"; !strings.Contains(text, want) {
+		t.Errorf("rendered text missing %q:\n%s", want, text)
+	}
+	if !strings.HasSuffix(text, "End of document.") {
+		t.Errorf("page at the snapped end does not end the document:\n%s", text)
+	}
+}
+
 func TestRenderContentBudgetTooSmall(t *testing.T) {
 	doc := markdown.Parse(strings.Repeat("T", 300), "hello")
-	text, err := renderContent(doc, "https://a.example", 0, 200, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", 0, 200, CacheFresh)
 	if err == nil {
 		t.Fatalf("renderContent returned %q, want an error", text)
 	}
@@ -118,7 +223,7 @@ func TestRenderContentWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 				if pages > 100 {
 					t.Fatalf("offset %d: more than 100 pages", offset)
 				}
-				text, err := renderContent(doc, "https://a.example", offset, budget, CacheFresh)
+				text, err := renderContent(documentView(doc), "https://a.example", offset, budget, CacheFresh)
 				if err != nil {
 					t.Fatalf("offset %d: %v", offset, err)
 				}
@@ -180,7 +285,7 @@ func TestRenderContentCapsTitleLine(t *testing.T) {
 	title := strings.Repeat("a", 299) + strings.Repeat("题", 10)
 	doc := markdown.Parse(title, "body\n")
 
-	text, err := renderContent(doc, "https://a.example", 0, 2000, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -232,7 +337,7 @@ func checkNeedIsEnough(t *testing.T, doc *markdown.Doc, offset, maxBudget int) {
 	const url = "https://a.example"
 	total := doc.ContentEnd()
 	for budget := 1; budget <= maxBudget; budget++ {
-		text, err := renderContent(doc, url, offset, budget, CacheFresh)
+		text, err := renderContent(documentView(doc), url, offset, budget, CacheFresh)
 		if err == nil {
 			if len(text) > budget {
 				t.Fatalf("budget %d: page is %d bytes", budget, len(text))
@@ -252,7 +357,7 @@ func checkNeedIsEnough(t *testing.T, doc *markdown.Doc, offset, maxBudget int) {
 		if tooSmall.Need <= budget {
 			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
 		}
-		retry, err := renderContent(doc, url, offset, tooSmall.Need, CacheFresh)
+		retry, err := renderContent(documentView(doc), url, offset, tooSmall.Need, CacheFresh)
 		if err != nil {
 			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 		}
@@ -306,7 +411,7 @@ func mustAtoi(t *testing.T, s string) int {
 
 func TestRenderOutline(t *testing.T) {
 	md := "# A\n\ntext\n\n## B\n\nmore\n\n# C\n\nx\n"
-	text, err := renderOutline(markdown.Parse("T", md), "https://a.example", 18000, CacheFresh)
+	text, err := renderOutline(documentView(markdown.Parse("T", md)), "https://a.example", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -321,8 +426,37 @@ func TestRenderOutline(t *testing.T) {
 			t.Errorf("rendered outline missing %q:\n%s", want, text)
 		}
 	}
-	if !strings.HasSuffix(text, "Start reading at a byte offset: offset=0.") {
-		t.Errorf("rendered outline does not end with the offset line:\n%s", text)
+	if !strings.HasSuffix(text, `Read a section: section="A", or start from a byte offset: offset=0.`) {
+		t.Errorf("rendered outline does not end with the section and offset line:\n%s", text)
+	}
+}
+
+func TestRenderOutlineSection(t *testing.T) {
+	doc := markdown.Parse("", sectionDoc)
+	part, err := resolveView(doc, "API")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	text, err := renderOutline(part, "https://a.example", 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	for _, want := range []string{
+		"Bytes: 70 | Lines: 15 | Headings: 3",
+		"- # API",
+		"  - ## Quick start",
+		"  - ## Reference",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("section outline missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Guide > Quick start") {
+		t.Errorf("section outline lists a heading outside the section:\n%s", text)
+	}
+	if !strings.HasSuffix(text, `Read a section: section="API", or start from a byte offset: offset=0.`) {
+		t.Errorf("section outline does not end with the section and offset line:\n%s", text)
 	}
 }
 
@@ -333,7 +467,7 @@ func TestRenderOutlineTruncatesKeepingFooter(t *testing.T) {
 	}
 	doc := markdown.Parse("", md.String())
 
-	text, err := renderOutline(doc, "https://a.example", 300, CacheFresh)
+	text, err := renderOutline(documentView(doc), "https://a.example", 300, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -348,7 +482,10 @@ func TestRenderOutlineTruncatesKeepingFooter(t *testing.T) {
 	if more < 1 {
 		t.Errorf("truncation note says %d more headings, want at least 1:\n%s", more, text)
 	}
-	if want := fmt.Sprintf("Start reading at a byte offset: offset=%d.", 7*(10-more)); !strings.HasSuffix(text, want) {
+	if want := fmt.Sprintf("… (+%d more headings not shown; raise max_bytes or list a section)", more); !strings.Contains(text, want) {
+		t.Errorf("rendered outline missing the full truncation note %q:\n%s", want, text)
+	}
+	if want := fmt.Sprintf(`Read a section: section="H1", or start from a byte offset: offset=%d.`, 7*(10-more)); !strings.HasSuffix(text, want) {
 		t.Errorf("rendered outline does not end with %q:\n%s", want, text)
 	}
 }
@@ -358,7 +495,8 @@ func TestRenderOutlineBudgetTooSmall(t *testing.T) {
 	for i := 1; i <= 10; i++ {
 		fmt.Fprintf(&md, "## H%d\n\n", i)
 	}
-	text, err := renderOutline(markdown.Parse("", md.String()), "https://a.example", 120, CacheFresh)
+	doc := markdown.Parse("", md.String())
+	text, err := renderOutline(documentView(doc), "https://a.example", 120, CacheFresh)
 	if err == nil {
 		t.Fatalf("renderOutline returned %q, want an error", text)
 	}
@@ -369,10 +507,52 @@ func TestRenderOutlineBudgetTooSmall(t *testing.T) {
 	if tooSmall.Budget != 120 {
 		t.Errorf("BudgetTooSmallError.Budget = %d, want 120", tooSmall.Budget)
 	}
+	if tooSmall.Need <= tooSmall.Budget {
+		t.Errorf("BudgetTooSmallError.Need = %d, want more than the budget %d", tooSmall.Need, tooSmall.Budget)
+	}
+	retry, err := renderOutline(documentView(doc), "https://a.example", tooSmall.Need, CacheFresh)
+	if err != nil {
+		t.Fatalf("retry at Need %d: %v", tooSmall.Need, err)
+	}
+	if len(retry) > tooSmall.Need {
+		t.Errorf("retry at Need %d is %d bytes", tooSmall.Need, len(retry))
+	}
+}
+
+func TestRenderOutlineTruncatesBlocks(t *testing.T) {
+	var md strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&md, "paragraph %d\n\n", i)
+	}
+	doc := markdown.Parse("", md.String())
+
+	text, err := renderOutline(documentView(doc), "https://a.example", 300, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	if len(text) > 300 {
+		t.Errorf("rendered outline is %d bytes, over the 300-byte budget:\n%s", len(text), text)
+	}
+	m := regexp.MustCompile(`… \(\+(\d+) more blocks not shown; raise max_bytes\)`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("rendered outline has no block truncation note:\n%s", text)
+	}
+	more := mustAtoi(t, m[1])
+	if more < 1 {
+		t.Errorf("truncation note says %d more blocks, want at least 1:\n%s", more, text)
+	}
+	blocks := doc.Blocks
+	if more > len(blocks) {
+		t.Fatalf("truncation note says %d more blocks, want at most %d", more, len(blocks))
+	}
+	firstUnlisted := blocks[len(blocks)-more].Start
+	if want := fmt.Sprintf("Start reading at a byte offset: offset=%d.", firstUnlisted); !strings.HasSuffix(text, want) {
+		t.Errorf("rendered outline does not end with %q:\n%s", want, text)
+	}
 }
 
 func TestRenderOutlineWithoutHeadings(t *testing.T) {
-	text, err := renderOutline(markdown.Parse("", "para one\n\npara two\n\n"), "https://a.example", 18000, CacheFresh)
+	text, err := renderOutline(documentView(markdown.Parse("", "para one\n\npara two\n\n")), "https://a.example", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
