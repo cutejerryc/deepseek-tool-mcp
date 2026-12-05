@@ -2,7 +2,9 @@ package mcpserver
 
 import (
 	"fmt"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
@@ -10,6 +12,7 @@ import (
 const (
 	compactOutlineBytes = 600 // byte cap for a first page's compact outline
 	outlineMaxLevel     = 2   // the compact outline lists only levels 1 and 2
+	maxTitleBytes       = 300 // byte cap for the title in the header line
 
 	emptyContent = "(empty content)"
 	splitNote    = "[A block was split here; the next page continues it.]"
@@ -26,6 +29,7 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 	total := doc.ContentEnd()
 
 	// A whole document that fits needs neither an outline nor a footer.
+	wholeNeed := -1
 	if offset == 0 {
 		if page, ok := wholeDocumentPage(doc, total); ok {
 			body := page.Text
@@ -34,10 +38,45 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 			}
 			out := contentHeader(doc, url, page.Start, page.End, total, status) +
 				headerBodyRule + body + bodyFooterRule
-			if len(out) <= budget {
+			wholeNeed = len(out)
+			if wholeNeed <= budget {
 				return out, nil
 			}
 		}
+	}
+
+	outlineLine := ""
+	if offset == 0 {
+		outlineLine = compactOutline(doc)
+	}
+
+	// The smallest page that shows text fixes the floor of the budget: its
+	// header and footer, including the split note and the Next digits, are the
+	// ones a retry at Need prints. The outline is not part of that floor.
+	minPage, minLimit, minOK := minimalPage(doc, offset, total)
+	minBodyLen := minBodyBytes(total)
+	if minOK && total > 0 && len(minPage.Text) > minBodyLen {
+		minBodyLen = len(minPage.Text)
+	}
+	minNeed := 0
+	if minOK {
+		minNeed = contentOverhead(doc, url, minPage, total, status) + minBodyLen
+	} else {
+		// The offset is not on a character boundary: no page starts there.
+		empty := markdown.Page{Start: offset, End: offset, Next: total, Total: total}
+		minNeed = contentOverhead(doc, url, empty, total, status) + 1
+	}
+	// A first page may be cheaper without the footer than any paged one.
+	if wholeNeed >= 0 && wholeNeed < minNeed {
+		minNeed = wholeNeed
+	}
+	// The layout must always leave this much room for the body, even when the
+	// page at this offset has no text to show.
+	slot := minBodyBytes(total)
+
+	layout := func(page markdown.Page, line string) (out string, avail, bodyLen int) {
+		out, overhead, bodyLen := buildPage(doc, url, total, budget, status, line, page)
+		return out, budget - overhead, bodyLen
 	}
 
 	// Shrink the body limit until the page, its header and its footer fit.
@@ -46,76 +85,67 @@ func renderContent(doc *markdown.Doc, url string, offset, budget int, status Cac
 	limit := budget
 	seen := make(map[int]bool)
 	lastFit := ""
-	outlineLine := ""
-	if offset == 0 {
-		outlineLine = compactOutline(doc)
-	}
 	for {
 		if seen[limit] {
 			break
 		}
 		seen[limit] = true
 
-		page := pageAt(doc, offset, total, limit)
-		header := contentHeader(doc, url, page.Start, page.End, total, status)
-		footer := contentFooter(page)
-
-		// The outline is a first-page aid; drop it entirely when it does not
-		// leave room for at least one body byte.
-		outline := ""
-		if outlineLine != "" &&
-			len(header)+1+len(outlineLine)+len(headerBodyRule)+1+len(bodyFooterRule)+len(footer) <= budget {
-			outline = outlineLine
+		page, ok := pageAt(doc, offset, total, limit)
+		if !ok {
+			// The limit cannot hold one whole character; this is never the
+			// end of the document.
+			if !minOK || budget < minNeed {
+				return "", &BudgetTooSmallError{Budget: budget, Need: minNeed}
+			}
+			if limit == minLimit {
+				break
+			}
+			limit = minLimit
+			continue
 		}
 
-		body := page.Text
-		if total == 0 {
-			body = emptyContent
-		}
-		overhead := len(header) + len(headerBodyRule) + len(bodyFooterRule) + len(footer)
-		if outline != "" {
-			overhead += 1 + len(outline)
-		}
-		avail := budget - overhead
-
-		var b strings.Builder
-		b.WriteString(header)
-		if outline != "" {
-			b.WriteString("\n")
-			b.WriteString(outline)
-		}
-		b.WriteString(headerBodyRule)
-		b.WriteString(body)
-		b.WriteString(bodyFooterRule)
-		b.WriteString(footer)
-		out := b.String()
-
-		minBody := 1
-		if total == 0 {
-			minBody = len(emptyContent)
-		}
-		if avail < minBody {
-			// The budget cannot hold the header, the footer and the smallest
-			// body; the outline is not required for this page.
-			need := len(header) + len(headerBodyRule) + len(bodyFooterRule) + len(footer) + minBody
-			return "", &BudgetTooSmallError{Budget: budget, Need: need}
-		}
-		if len(body) <= avail {
+		out, avail, bodyLen := layout(page, outlineLine)
+		if bodyLen <= avail && avail >= slot {
 			lastFit = out
-			if avail == limit {
+			if avail == limit || avail < minLimit {
 				return out, nil
 			}
-			// Some room is left because the page stopped on a block boundary;
-			// let the next block use it.
+			// The page stopped on a block boundary with room to spare; offer
+			// the next block that room.
 			limit = avail
 			continue
 		}
-		limit = avail
+
+		if !minOK || budget < minNeed {
+			return "", &BudgetTooSmallError{Budget: budget, Need: minNeed}
+		}
+		next := avail
+		if next < minLimit {
+			next = minLimit
+		}
+		if next >= limit {
+			break
+		}
+		limit = next
 	}
+
 	if lastFit != "" {
 		return lastFit, nil
 	}
-	return "", &BudgetTooSmallError{Budget: budget, Need: budget + 1}
+	// A cycle can end the loop before the smallest page is reached; that page
+	// still fits once the budget reaches Need.
+	if minOK {
+		if out, avail, bodyLen := layout(minPage, outlineLine); bodyLen <= avail && avail >= slot {
+			return out, nil
+		}
+		if outlineLine != "" {
+			if out, avail, bodyLen := layout(minPage, ""); bodyLen <= avail && avail >= slot {
+				return out, nil
+			}
+		}
+	}
+	return "", &BudgetTooSmallError{Budget: budget, Need: minNeed}
 }
 
 // wholeDocumentPage returns the page that holds the whole document.
@@ -130,21 +160,110 @@ func wholeDocumentPage(doc *markdown.Doc, total int) (markdown.Page, bool) {
 	return page, true
 }
 
-// pageAt returns the page that starts at offset and holds at most limit bytes
-// of body text. The end of the document is an empty page with Next == -1.
-func pageAt(doc *markdown.Doc, offset, total, limit int) markdown.Page {
-	if offset < total {
-		if page, ok := doc.ContentPage(offset, total, limit); ok {
-			return page
+// pageAt returns the page that starts at offset and reports whether one
+// exists. ok is false when offset is before the content end but limit cannot
+// hold one whole character; that is not the end of the document.
+func pageAt(doc *markdown.Doc, offset, total, limit int) (markdown.Page, bool) {
+	if offset >= total {
+		return markdown.Page{Start: offset, End: offset, Next: -1, Total: total}, true
+	}
+	return doc.ContentPage(offset, total, limit)
+}
+
+// minimalPage returns the smallest page at offset that shows at least one byte
+// of text, the body limit that produces it, and whether such a page exists.
+// The end of the content is the empty end page.
+func minimalPage(doc *markdown.Doc, offset, total int) (markdown.Page, int, bool) {
+	if offset >= total {
+		return markdown.Page{Start: offset, End: offset, Next: -1, Total: total}, 0, true
+	}
+
+	// The smallest text page starts at the first rune of the next block. A
+	// page that starts in blank space only shows text once its limit reaches
+	// that rune, or the whole block when the block is small enough to be kept
+	// for its own page.
+	candidates := make([]int, 0, 2*utf8.UTFMax+2)
+	for l := 1; l <= utf8.UTFMax; l++ {
+		candidates = append(candidates, l)
+	}
+	for _, block := range doc.Blocks {
+		if block.End <= offset {
+			continue
+		}
+		gap := block.Start - offset
+		if gap < 0 {
+			gap = 0
+		}
+		for l := gap + 1; l <= gap+utf8.UTFMax; l++ {
+			candidates = append(candidates, l)
+		}
+		candidates = append(candidates, block.End-offset)
+		break
+	}
+	sort.Ints(candidates)
+
+	prev := -1
+	for _, limit := range candidates {
+		if limit < 1 || limit == prev {
+			continue
+		}
+		prev = limit
+		if page, ok := doc.ContentPage(offset, total, limit); ok && page.Text != "" {
+			return page, limit, true
 		}
 	}
-	return markdown.Page{Start: offset, End: offset, Next: -1, Total: total}
+	return markdown.Page{}, 0, false
+}
+
+// minBodyBytes returns the least amount of room the layout must leave for the
+// body: the fixed placeholder for an empty document, otherwise one byte.
+func minBodyBytes(total int) int {
+	if total == 0 {
+		return len(emptyContent)
+	}
+	return 1
+}
+
+// buildPage renders page with its header, footer and, when it fits, outline.
+// It returns the text, the size of everything outside the body and the body
+// length.
+func buildPage(doc *markdown.Doc, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page) (out string, overhead, bodyLen int) {
+	header := contentHeader(doc, url, page.Start, page.End, total, status)
+	footer := contentFooter(page)
+	outline := ""
+	if outlineLine != "" &&
+		len(header)+1+len(outlineLine)+len(headerBodyRule)+1+len(bodyFooterRule)+len(footer) <= budget {
+		outline = outlineLine
+	}
+
+	body := page.Text
+	if total == 0 {
+		body = emptyContent
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	if outline != "" {
+		b.WriteString("\n")
+		b.WriteString(outline)
+	}
+	b.WriteString(headerBodyRule)
+	b.WriteString(body)
+	b.WriteString(bodyFooterRule)
+	b.WriteString(footer)
+	return b.String(), b.Len() - len(body), len(body)
+}
+
+// contentOverhead returns the byte size of a page's header, rules and footer,
+// without the body and without the optional outline.
+func contentOverhead(doc *markdown.Doc, url string, page markdown.Page, total int, status CacheStatus) int {
+	return len(contentHeader(doc, url, page.Start, page.End, total, status)) +
+		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(page))
 }
 
 // contentHeader renders the lines above the page body, without the outline.
 func contentHeader(doc *markdown.Doc, url string, start, end, total int, status CacheStatus) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n", display(doc.Title, "(untitled)"))
+	fmt.Fprintf(&b, "# %s\n", contentTitle(doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", url)
 	pct := 100
 	if total > 0 {
@@ -158,6 +277,12 @@ func contentHeader(doc *markdown.Doc, url string, start, end, total int, status 
 		b.WriteString("\nRe-fetched: the page changed since the previous fetch.")
 	}
 	return b.String()
+}
+
+// contentTitle returns a document title for the header line: an empty title
+// becomes "(untitled)" and the text is capped at maxTitleBytes.
+func contentTitle(title string) string {
+	return truncateBytes(display(title, "(untitled)"), maxTitleBytes)
 }
 
 // contentFooter renders the blank line and the lines after the page body. A

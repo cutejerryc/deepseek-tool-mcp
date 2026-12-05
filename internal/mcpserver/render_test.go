@@ -175,6 +175,96 @@ var (
 	nextLineRE  = regexp.MustCompile(`Next: offset=(\d+)\.$`)
 )
 
+func TestRenderContentCapsTitleLine(t *testing.T) {
+	// 329 bytes with a rune straddling the 300-byte cap.
+	title := strings.Repeat("a", 299) + strings.Repeat("题", 10)
+	doc := markdown.Parse(title, "body\n")
+
+	text, err := renderContent(doc, "https://a.example", 0, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	line, _, ok := strings.Cut(text, "\n")
+	if !ok {
+		t.Fatalf("rendered text has no newline:\n%s", text)
+	}
+	if len(line) > 306 {
+		t.Errorf("title line is %d bytes, want at most 306: %q", len(line), line)
+	}
+	if !utf8.ValidString(line) {
+		t.Errorf("title line is not valid UTF-8: %q", line)
+	}
+	if !strings.HasPrefix(line, "# ") {
+		t.Errorf("title line = %q, want a heading", line)
+	}
+	if len(line) >= len("# "+title) {
+		t.Errorf("title line is not capped: %d bytes", len(line))
+	}
+}
+
+func TestRenderContentNeedIsEnough(t *testing.T) {
+	pageDoc := markdown.Parse("", "# One\n\n"+strings.Repeat("a", 300)+"\n\n# Two\n\n"+strings.Repeat("b", 300)+"\n")
+	tests := []struct {
+		name      string
+		doc       *markdown.Doc
+		offset    int
+		maxBudget int
+	}{
+		{"first page with outline", pageDoc, 0, 250},
+		{"continuation page on a blank line", pageDoc, 315, 250},
+		{"split page", markdown.Parse("S", strings.Repeat("z", 400)+"\n"), 0, 250},
+		{"cjk content", markdown.Parse("", strings.Repeat("这是一段中文正文。", 100)), 0, 200},
+		{"next offset wider than the budget", markdown.Parse("L", strings.Repeat("x", 20000)), 1200, 250},
+		{"empty document", markdown.Parse("E", ""), 0, 200},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkNeedIsEnough(t, tt.doc, tt.offset, tt.maxBudget)
+		})
+	}
+}
+
+// checkNeedIsEnough sweeps small budgets and checks the budget contract: a
+// BudgetTooSmallError's Need must render a page with body text, and no page may
+// claim the end of the document before the content end.
+func checkNeedIsEnough(t *testing.T, doc *markdown.Doc, offset, maxBudget int) {
+	t.Helper()
+	const url = "https://a.example"
+	total := doc.ContentEnd()
+	for budget := 1; budget <= maxBudget; budget++ {
+		text, err := renderContent(doc, url, offset, budget, CacheFresh)
+		if err == nil {
+			if len(text) > budget {
+				t.Fatalf("budget %d: page is %d bytes", budget, len(text))
+			}
+			if !utf8.ValidString(text) {
+				t.Fatalf("budget %d: page is not valid UTF-8", budget)
+			}
+			if strings.HasSuffix(text, "End of document.") && offset < total {
+				t.Fatalf("budget %d: page claims the end at offset %d of %d:\n%s", budget, offset, total, text)
+			}
+			continue
+		}
+		var tooSmall *BudgetTooSmallError
+		if !errors.As(err, &tooSmall) {
+			t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+		}
+		if tooSmall.Need <= budget {
+			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+		}
+		retry, err := renderContent(doc, url, offset, tooSmall.Need, CacheFresh)
+		if err != nil {
+			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+		}
+		if len(retry) > tooSmall.Need {
+			t.Fatalf("budget %d: retry at Need %d is %d bytes", budget, tooSmall.Need, len(retry))
+		}
+		if body := textBetweenRules(t, retry); body == "" {
+			t.Fatalf("budget %d: retry at Need %d has no body:\n%s", budget, tooSmall.Need, retry)
+		}
+	}
+}
+
 // textBetweenRules returns the page body between the two "---" rules with the
 // blank lines around it removed.
 func textBetweenRules(t *testing.T, text string) string {
