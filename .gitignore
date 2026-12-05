@@ -5,3 +5,6 @@
 # Local secrets and logs
 .env
 *.log
+
+# Isolated work trees
+/.worktrees
