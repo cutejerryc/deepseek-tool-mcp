@@ -145,24 +145,32 @@ func TestRenderSummaryFooterQuotesSectionVerbatim(t *testing.T) {
 
 func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
 	doc := markdown.Parse("", sectionDoc)
-	part, err := resolveView(doc, "API")
+	part, err := resolveView(doc, "API > Quick start")
 	if err != nil {
 		t.Fatalf("resolveView: %v", err)
 	}
-	text, err := renderSummary(context.Background(), part, "https://a.example", "", 3000, CacheFresh, nil)
+	if part.to == doc.ContentEnd() {
+		t.Fatalf("fixture section ends at the document end (%d), want an earlier section", part.to)
+	}
+	// The question only matches in the document's first section, outside the
+	// selected one.
+	text, err := renderSummary(context.Background(), part, "https://a.example", "guide", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("Bytes: %d", doc.ContentEnd()),
-		"Section: API",
+		"Section: API > Quick start",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("section summary missing %q:\n%s", want, text)
 		}
 	}
 	if strings.Contains(text, "Guide > Quick start") {
-		t.Errorf("section summary includes a passage outside the section:\n%s", text)
+		t.Errorf("section summary includes a heading path outside the section:\n%s", text)
+	}
+	if strings.Contains(text, `Matches "guide"`) {
+		t.Errorf("section summary shows a match outside the section:\n%s", text)
 	}
 }
 
@@ -207,6 +215,114 @@ func TestRenderSummaryMatchesBeforeOutline(t *testing.T) {
 	}
 	if strings.Contains(text, "Outline:") {
 		t.Errorf("summary kept the outline at a tight budget:\n%s", text)
+	}
+}
+
+func TestRenderSummaryTwoMatchesRespectCaps(t *testing.T) {
+	var md strings.Builder
+	md.WriteString("# Guide\n\n")
+	md.WriteString("## Install\n\ninstall " + strings.Repeat("alpha ", 150) + "\n\n")
+	md.WriteString("## Setup\n\ninstall " + strings.Repeat("beta ", 150) + "\n")
+	doc := markdown.Parse("", md.String())
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	// passageTexts returns the text line after each [start–end] passage label.
+	passageTexts := func(t *testing.T, text string) []string {
+		t.Helper()
+		labelRE := regexp.MustCompile(`^\[\d+–\d+\]`)
+		lines := strings.Split(text, "\n")
+		var texts []string
+		for i := 0; i < len(lines); i++ {
+			if !labelRE.MatchString(lines[i]) {
+				continue
+			}
+			if i+1 >= len(lines) {
+				t.Fatalf("passage label %q has no text line", lines[i])
+			}
+			texts = append(texts, lines[i+1])
+		}
+		return texts
+	}
+
+	large, err := renderSummary(context.Background(), v, "https://a.example", "install", 18000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(budget 18000): %v", err)
+	}
+	capped, err := renderSummary(context.Background(), v, "https://a.example", "install", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(budget 3000): %v", err)
+	}
+	if large != capped {
+		t.Errorf("budget 3000 and 18000 summaries differ:\n3000:\n%s\n18000:\n%s", capped, large)
+	}
+	if len(capped) > 3000 {
+		t.Errorf("summary is %d bytes, over the 3000-byte cap", len(capped))
+	}
+	texts := passageTexts(t, capped)
+	if len(texts) != 2 {
+		t.Errorf("summary shows %d matching passages, want 2:\n%s", len(texts), capped)
+	}
+	for i, text := range texts {
+		if len(text) > summaryPassageCap {
+			t.Errorf("passage %d is %d bytes, over the %d-byte cap", i, len(text), summaryPassageCap)
+		}
+	}
+
+	// A tighter budget drops one passage; the remaining one still gets the
+	// 300-byte minimum.
+	tight, err := renderSummary(context.Background(), v, "https://a.example", "install", 800, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(budget 800): %v", err)
+	}
+	if len(tight) > 800 {
+		t.Errorf("summary is %d bytes, over the 800-byte budget", len(tight))
+	}
+	tightTexts := passageTexts(t, tight)
+	if len(tightTexts) >= len(texts) {
+		t.Errorf("summary at budget 800 shows %d passages, want fewer than %d", len(tightTexts), len(texts))
+	}
+	if len(tightTexts) == 0 {
+		t.Fatalf("summary at budget 800 shows no passage:\n%s", tight)
+	}
+	for i, text := range tightTexts {
+		if len(text) < passageMinBytes {
+			t.Errorf("passage %d is %d bytes, want at least %d", i, len(text), passageMinBytes)
+		}
+	}
+}
+
+func TestRenderSummaryMatchesUseFullQuestion(t *testing.T) {
+	doc := markdown.Parse("", "## Install\n\ninstall go first\n")
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	// The matching word sits after the 200-byte echo cap; ranking must still
+	// use the whole question.
+	question := strings.Repeat("x", 220) + " install"
+	text, err := renderSummary(context.Background(), v, "https://a.example", question, 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	var line string
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, `Matches "`) {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatalf("summary has no matches block; the full question was not ranked:\n%s", text)
+	}
+	echo, _, _ := strings.Cut(strings.TrimPrefix(line, `Matches "`), `":`)
+	if want := strings.Repeat("x", maxEchoBytes); echo != want {
+		t.Errorf("matches echo = %q, want the first %d bytes of the question", echo, maxEchoBytes)
+	}
+	if !strings.Contains(text, "install go first") {
+		t.Errorf("summary does not show the passage matching the question beyond byte %d:\n%s", maxEchoBytes, text)
 	}
 }
 
@@ -409,33 +525,56 @@ func TestRenderSummaryCutLeadAtRangeEndOffersContinue(t *testing.T) {
 }
 
 func TestRenderSummaryCapsMatchesEcho(t *testing.T) {
-	doc := markdown.Parse("", "## Install\n\ninstall go first\n")
-	v, err := resolveView(doc, "")
-	if err != nil {
-		t.Fatalf("resolveView: %v", err)
+	tests := []struct {
+		name     string
+		md       string
+		question string
+		want     string
+	}{
+		{
+			"trimmed ascii question",
+			"## Install\n\ninstall go first\n",
+			"\n" + strings.Repeat("install ", 125) + "  \n",
+			strings.Repeat("install ", maxEchoBytes/len("install ")),
+		},
+		{
+			"cjk question",
+			"## 安装\n\n" + strings.Repeat("安装步骤", 60) + "\n",
+			strings.Repeat("安装", 50),
+			strings.Repeat("安装", maxEchoBytes/(3*2)),
+		},
 	}
-
-	question := strings.Repeat("install ", 125) // 1000 bytes
-	text, err := renderSummary(context.Background(), v, "https://a.example", question, 3000, CacheFresh, nil)
-	if err != nil {
-		t.Fatalf("renderSummary: %v", err)
-	}
-	line := ""
-	for _, l := range strings.Split(text, "\n") {
-		if strings.HasPrefix(l, `Matches "`) {
-			line = l
-			break
-		}
-	}
-	if line == "" {
-		t.Fatalf("summary has no matches block:\n%s", text)
-	}
-	echoed, _, _ := strings.Cut(strings.TrimPrefix(line, `Matches "`), `":`)
-	if len(echoed) > maxEchoBytes {
-		t.Errorf("matches echo is %d bytes, want at most %d", len(echoed), maxEchoBytes)
-	}
-	if !utf8.ValidString(echoed) {
-		t.Errorf("matches echo is not valid UTF-8: %q", echoed)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := resolveView(markdown.Parse("", tt.md), "")
+			if err != nil {
+				t.Fatalf("resolveView: %v", err)
+			}
+			text, err := renderSummary(context.Background(), v, "https://a.example", tt.question, 3000, CacheFresh, nil)
+			if err != nil {
+				t.Fatalf("renderSummary: %v", err)
+			}
+			var line string
+			for _, l := range strings.Split(text, "\n") {
+				if strings.HasPrefix(l, `Matches "`) {
+					line = l
+					break
+				}
+			}
+			if line == "" {
+				t.Fatalf("summary has no matches block:\n%s", text)
+			}
+			echoed, _, _ := strings.Cut(strings.TrimPrefix(line, `Matches "`), `":`)
+			if echoed != tt.want {
+				t.Errorf("matches echo = %q, want the cleaned question's first %d bytes %q", echoed, maxEchoBytes, tt.want)
+			}
+			if len(echoed) > maxEchoBytes {
+				t.Errorf("matches echo is %d bytes, want at most %d", len(echoed), maxEchoBytes)
+			}
+			if !utf8.ValidString(echoed) {
+				t.Errorf("matches echo is not valid UTF-8: %q", echoed)
+			}
+		})
 	}
 }
 

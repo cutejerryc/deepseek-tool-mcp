@@ -302,6 +302,31 @@ func TestSearchItemsCapLongTitleAndURL(t *testing.T) {
 	}
 }
 
+func TestFormatSearchResultCountsSnippetBefore(t *testing.T) {
+	results := []deepseek.SearchResult{{
+		Title:   "A",
+		URL:     "https://a.example",
+		Snippet: "the engine snippet",
+		Content: "install " + strings.Repeat("step ", 500),
+	}}
+	items := prepareSearchItems(results, showPassage, "install")
+	if items[0].Before == "" {
+		t.Fatal("prepared item has no Snippet line")
+	}
+
+	const budget = 900
+	text := formatSearchResult("install", 1, items, budget)
+	if len(text) > budget {
+		t.Errorf("formatted text is %d bytes, over the %d-byte budget:\n%s", len(text), budget, text)
+	}
+	if !strings.Contains(text, "   Snippet: the engine snippet") {
+		t.Errorf("formatted text dropped the Snippet line:\n%s", text)
+	}
+	if !strings.Contains(text, "   Passage: ") {
+		t.Errorf("formatted text has no Passage line:\n%s", text)
+	}
+}
+
 func TestFormatSearchResultSkipsEmptyText(t *testing.T) {
 	items := []searchItem{{
 		Rank:      1,

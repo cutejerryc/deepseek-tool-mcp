@@ -192,6 +192,37 @@ func TestRenderContentSection(t *testing.T) {
 	}
 }
 
+func TestRenderContentSectionContinuationQuotesPathVerbatim(t *testing.T) {
+	const heading = `Using "go run"`
+	md := "## " + heading + "\n\n" + strings.Repeat("go run the program.\n", 100)
+	doc := markdown.Parse("", md)
+	part, err := resolveView(doc, heading)
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	if part.section != heading {
+		t.Fatalf("view section = %q, want %q", part.section, heading)
+	}
+
+	text, err := renderContent(part, "https://a.example", 0, 600, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	// The path is printed verbatim between the section="..." quotes, so a
+	// heading that ends in a quote closes it with "" (see Task 11: no %q).
+	m := regexp.MustCompile(`Next: offset=(\d+) section="Using "go run""\.$`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("section continuation footer does not quote the path verbatim:\n%s", text)
+	}
+	header := bytesLineRE.FindStringSubmatch(text)
+	if header == nil {
+		t.Fatalf("page has no Bytes line:\n%s", text)
+	}
+	if got, want := mustAtoi(t, m[1]), mustAtoi(t, header[2]); got != want {
+		t.Errorf("Next offset = %d, want the header end %d", got, want)
+	}
+}
+
 func TestRenderContentSectionOffsetOutside(t *testing.T) {
 	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
 	part, err := resolveView(markdown.Parse("", longDoc), "API > Quick start")
@@ -305,6 +336,143 @@ func TestRenderContentWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 				t.Errorf("walked content is %d bytes, want md[:%d] (%d bytes)", len(got), total, len(want))
 			}
 		})
+	}
+}
+
+func TestRenderContentSectionWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
+	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
+	doc := markdown.Parse("", longDoc)
+	part, err := resolveView(doc, "API > Quick start")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	const url = "https://a.example"
+	sectionBody := doc.Markdown[part.from:part.to]
+	nextRE := regexp.MustCompile(`Next: offset=(\d+) section="API > Quick start"\.$`)
+
+	for _, budget := range []int{1000, 1400, 1700, 3000} {
+		t.Run(fmt.Sprintf("budget %d", budget), func(t *testing.T) {
+			var walked strings.Builder
+			offset := 0
+			for pages := 1; ; pages++ {
+				if pages > 100 {
+					t.Fatalf("offset %d: more than 100 pages", offset)
+				}
+				text, err := renderContent(part, url, offset, budget, CacheFresh)
+				if err != nil {
+					t.Fatalf("offset %d: %v", offset, err)
+				}
+				if len(text) > budget {
+					t.Fatalf("offset %d: page is %d bytes, over the %d-byte budget", offset, len(text), budget)
+				}
+				if !utf8.ValidString(text) {
+					t.Fatalf("offset %d: page is not valid UTF-8", offset)
+				}
+
+				m := bytesLineRE.FindStringSubmatch(text)
+				if m == nil {
+					t.Fatalf("offset %d: page has no Bytes line:\n%s", offset, text)
+				}
+				start, end := mustAtoi(t, m[1]), mustAtoi(t, m[2])
+				wantStart := offset
+				if offset == 0 {
+					wantStart = part.from
+				}
+				if start != wantStart {
+					t.Fatalf("page header starts at %d, want %d:\n%s", start, wantStart, text)
+				}
+				if got := mustAtoi(t, m[3]); got != doc.ContentEnd() {
+					t.Errorf("page header total = %d, want %d", got, doc.ContentEnd())
+				}
+				if !utf8.ValidString(doc.Markdown[start:end]) {
+					t.Fatalf("page range %d–%d is not valid UTF-8", start, end)
+				}
+
+				if body, want := textBetweenRules(t, text), strings.Trim(doc.Markdown[start:end], "\n"); body != want {
+					t.Fatalf("body of the page at %d does not match the section text:\ngot:\n%q\nwant:\n%q", offset, body, want)
+				}
+				walked.WriteString(doc.Markdown[start:end])
+
+				if strings.HasSuffix(text, "End of section.") {
+					if end != part.to {
+						t.Fatalf("the last page ends at %d, want the section end %d", end, part.to)
+					}
+					if want := fmt.Sprintf("Bytes %d–%d of %d (100%%)", start, part.to, doc.ContentEnd()); !strings.Contains(text, want) {
+						t.Errorf("the last page header is not %q:\n%s", want, text)
+					}
+					break
+				}
+
+				next, ok := nextOffsetFromPage(text)
+				if !ok {
+					t.Fatalf("offset %d: page continues but has no Next line:\n%s", offset, text)
+				}
+				if nextRE.FindStringSubmatch(text) == nil {
+					t.Errorf("offset %d: page Next line does not name the section:\n%s", offset, text)
+				}
+				if next != end {
+					t.Fatalf("page Next offset = %d, want its end %d:\n%s", next, end, text)
+				}
+				offset = next
+			}
+			if got, want := walked.String(), sectionBody; got != want {
+				t.Errorf("walked section is %d bytes, want %d", len(got), len(want))
+			}
+		})
+	}
+}
+
+func TestRenderContentSectionNeedIsEnough(t *testing.T) {
+	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
+	part, err := resolveView(markdown.Parse("", longDoc), "API > Quick start")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	checkSectionNeedIsEnough(t, part, 0, 250)
+	checkSectionNeedIsEnough(t, part, part.from+800, 250)
+}
+
+// checkSectionNeedIsEnough sweeps small budgets over one section offset and
+// checks the budget contract: a BudgetTooSmallError's Need must render a page
+// with body text, and no page may claim the end of the section before it.
+func checkSectionNeedIsEnough(t *testing.T, part view, offset, maxBudget int) {
+	t.Helper()
+	const url = "https://a.example"
+	for budget := 1; budget <= maxBudget; budget++ {
+		text, err := renderContent(part, url, offset, budget, CacheFresh)
+		if err == nil {
+			if len(text) > budget {
+				t.Fatalf("budget %d: page is %d bytes", budget, len(text))
+			}
+			if !utf8.ValidString(text) {
+				t.Fatalf("budget %d: page is not valid UTF-8", budget)
+			}
+			if strings.HasSuffix(text, "End of section.") {
+				m := bytesLineRE.FindStringSubmatch(text)
+				if m == nil || mustAtoi(t, m[2]) < part.to {
+					t.Fatalf("budget %d: page claims the section end early:\n%s", budget, text)
+				}
+			}
+			continue
+		}
+		var tooSmall *BudgetTooSmallError
+		if !errors.As(err, &tooSmall) {
+			t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+		}
+		if tooSmall.Need <= budget {
+			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+		}
+		retry, err := renderContent(part, url, offset, tooSmall.Need, CacheFresh)
+		if err != nil {
+			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+		}
+		if len(retry) > tooSmall.Need {
+			t.Fatalf("budget %d: retry at Need %d is %d bytes", budget, tooSmall.Need, len(retry))
+		}
+		if body := textBetweenRules(t, retry); body == "" {
+			t.Fatalf("budget %d: retry at Need %d has no body:\n%s", budget, tooSmall.Need, retry)
+		}
 	}
 }
 
@@ -785,5 +953,36 @@ func TestRenderOutlineClipsLongHeading(t *testing.T) {
 	}
 	if !utf8.ValidString(out) {
 		t.Errorf("rendered outline is not valid UTF-8")
+	}
+}
+
+func TestRenderContentFirstPageClipsCompactOutline(t *testing.T) {
+	heading := strings.Repeat("c", 1000)
+	md := "## " + heading + "\n\nbody\n\n## Second\n\n" + strings.Repeat("x", 3000) + "\n"
+	doc := markdown.Parse("", md)
+
+	out, err := renderContent(documentView(doc), "https://a.example", 0, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	var line string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, "Outline: ") {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatalf("first page has no Outline line:\n%s", out)
+	}
+	if strings.Contains(line, heading) {
+		t.Errorf("compact outline prints the unclipped heading: %q", line)
+	}
+	clipped := strings.Repeat("c", maxLabelBytes) + ellipsis
+	if !strings.Contains(line, "## "+clipped) {
+		t.Errorf("compact outline missing the clipped heading %q: %q", clipped, line)
+	}
+	if !utf8.ValidString(line) {
+		t.Errorf("compact outline line is not valid UTF-8")
 	}
 }
