@@ -33,8 +33,10 @@ DeepSeek 官方 **Search / Fetch** 能力的 MCP 服务，为 ZCode（以及任�
 | `ori_question` | string | 否 | 用户原始问题（≤128 字符），帮助搜索引擎理解意图 |
 | `localization` | string | 否 | 本地化搜索用的 IP，通常省略 |
 | `need_content` | boolean | 否 | 是否返回网页正文，默认 false；正文很占 token，建议先搜索再按 URL 抓取 |
+| `question` | string | 否 | 聚焦问题：自动抓取正文（同价），每条结果显示引擎摘要（Snippet）加与问题最相关的片段，替代普通摘要 |
+| `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
 
-每条结果包含：标题、URL、短摘要、长摘要、站点名、发布时间、权威度（-1 未知，≥3 高权威）、排序分。
+每条结果包含：标题、URL、短摘要、长摘要、站点名、发布时间、权威度（-1 未知，≥3 高权威）、排序分。给出 `question` 时，每条结果改为显示引擎摘要（Snippet）和与问题最相关的片段，并可能降低可返回的结果数。
 
 示例：
 
@@ -62,9 +64,36 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `url` | string | 是 | http(s) 绝对 URL，≤8192 字符，不允许携带账号密码 |
-| `offset` | integer | 否 | 续读的字节偏移，取自上一页结尾的 `Next: offset=`，默认 0 |
+| `offset` | integer | 否 | 续读的字节偏移，取自上一页结尾的 `Next: offset=`，默认 0；仅 `mode=content` 使用 |
 | `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
 | `max_chars` | integer | 否 | 旧版预算参数，数值按字节处理（1000–200000）；只用于调小预算 |
+| `mode` | string | 否 | `content`（默认）、`outline`、`passages`、`summary`；省略时若给了 `question` 则为 `passages` |
+| `section` | string | 否 | 只读这一节：可以写标题（如 `Quick start`）或路径（如 `Guide > Quick start`）；大小写和空白不敏感；可与任意 `mode` 组合 |
+| `question` | string | 否 | 想从页面里找什么；不带 `mode` 时返回匹配的片段，`mode=summary` 时还会列出命中的片段 |
+| `topk` | integer | 否 | `mode=passages` 返回的片段数，1–5，默认 3 |
+
+四种模式：
+
+| 模式 | 返回什么 | 典型大小 | 什么时候用 |
+| --- | --- | --- | --- |
+| `content`（默认） | 按块对齐的一页 Markdown 正文；第一页带简短目录 | 默认 ≤ 18,000 字节 | 需要原文，或按 `offset` 继续读 |
+| `mode=outline` | 标题树，每项带字节范围、KB 大小和行号 | 几百字节 | 先看结构，再挑一节精读 |
+| `mode=passages`（或只给 `question`） | 与问题最相关的 1–5 个片段，每段带标题路径和字节范围 | ≤ 1,500 字节/段 | 只想找某个事实 |
+| `mode=summary` | 导语、简短目录和命中的片段 | ≤ 3,000 字节 | 快速了解全文或定位 |
+
+`mode=outline` 的真实输出示例（测试夹具，默认 18,000 字节预算）：
+
+```text
+# DeepSeek 搜索指南
+URL: https://api-docs.deepseek.com/zh-cn/guides/search
+Bytes: 136 | Lines: 9 | Headings: 3
+
+- # DeepSeek 搜索指南 [0–136] 0.1 KB L1
+  - ## 快速开始 [25–90] 0.1 KB L3
+  - ## 速率限制 [90–136] 0.0 KB L7
+
+Read a section: section="DeepSeek 搜索指南", or ask a question: question="…", or start from a byte offset: offset=0.
+```
 
 首次调用：
 
@@ -89,7 +118,14 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 }
 ```
 
-每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`，结尾为 `Next: offset=N.` 或 `End of document.`。
+每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`；末页结尾为 `End of document.`，否则是 `Next: offset=N.`。读节时页头多一行 `Section: <标题路径>`，末页以 `End of section.` 结尾。
+
+分节（`section`）的匹配规则：
+
+- 只识别 ATX 标题（行首 `#`）；Setext 下划线式标题（用 `===` / `---` 下划线）不算。
+- 匹配忽略大小写和空白；可以只写末级标题（`Quick start`），也可以写 `Guide > Quick start` 这样的路径（取标题路径的末尾匹配）。
+- 同一路径匹配到多个标题时报错并列出候选（最多 5 个），请写更长的路径。
+- 已知限制：标题文字本身含有 `>` 的节无法用 `section` 选中，因为 `>` 是路径分隔符。
 
 ## 快速开始
 
@@ -114,7 +150,7 @@ macOS / Linux：
 
 ```bash
 go test ./...
-go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage1" -o bin/deepseek-search-mcp .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage2" -o bin/deepseek-search-mcp .
 install -m 0755 bin/deepseek-search-mcp ~/.local/bin/
 ```
 
@@ -186,6 +222,8 @@ export DEEPSEEK_API_KEY="sk-..."
 
 - 所有工具输出按 UTF-8 字节计量，单次调用默认预算 18,000 字节，由 `DEEPSEEK_MAX_OUTPUT_BYTES` 配置（范围 4,000–45,000）。
 - 单次调用可用 `max_bytes` 把预算调小（至少 2,000），不能调大；`max_chars` 为兼容旧客户端保留，数值按字节读取。
+- 参数组合规则：显式的 `mode` 优先；没给 `mode` 但给了 `question` 时按 `mode=passages` 处理；`mode=passages` 必须给 `question`；`question` 只能用于 `passages` 和 `summary`，配其他模式会报错；`topk` 只在 `passages` 生效；`offset` 只用于 `content`，其余模式忽略。
+- 头部回显的 URL（超过 1,000 字节）和很长的标题路径会被截短显示（带 `…`）；只影响显示，不影响 `offset` 和实际内容。
 - 长页面按块对齐分页，不会拆开 UTF-8 字符；非末页以 `Next: offset=N.` 结尾，带该 offset 再次调用 `deepseek_fetch` 即可续读。
 - 续读由内存缓存提供，不会再次请求 Fetch API，也不重复计费；缓存默认保留 30 分钟（`DEEPSEEK_CACHE_TTL_SECONDS`），超过 30 分钟后续读会重新抓取，并在页面头部标注 `Re-fetched`。
 - `deepseek_fetch` 单次调用总时限默认 150 秒（`DEEPSEEK_FETCH_DEADLINE_SECONDS`），包含重试。
@@ -217,11 +255,11 @@ DeepSeek 官方工具价格（2026-11-13 公布）：
 ```
 
 ```bash
-go test ./...    # 17 项测试（含 in-memory MCP 集成测试）
+go test ./...    # 全部测试（含 in-memory MCP 集成测试）
 go vet ./...
 ```
 
-测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、内容预算截断、MCP 工具列表与调用、API 错误透传。
+测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、字节预算分页与续读、节视图、片段检索、提取式摘要、搜索片段与过滤条件、MCP 工具列表与调用、API 错误透传。
 
 ## 故障排查
 
