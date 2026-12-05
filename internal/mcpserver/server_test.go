@@ -43,8 +43,9 @@ func TestValidateURL(t *testing.T) {
 // fakeAPI is a stand-in DeepSeek API server that counts fetch calls so tests
 // can prove continuation pages are served from the cache.
 type fakeAPI struct {
-	fetchCalls atomic.Int32
-	lastSearch atomic.Value // deepseek.SearchRequest
+	searchCalls atomic.Int32
+	fetchCalls  atomic.Int32
+	lastSearch  atomic.Value // deepseek.SearchRequest
 }
 
 // newFakeAPI starts a fake DeepSeek API and closes it when the test ends.
@@ -54,6 +55,7 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case deepseek.SearchPath:
+			api.searchCalls.Add(1)
 			var body deepseek.SearchRequest
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			api.lastSearch.Store(body)
@@ -166,6 +168,13 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 			if len(tool.Description) >= 1200 {
 				t.Errorf("tool %s description is %d characters, want under 1200", tool.Name, len(tool.Description))
 			}
+			if tool.Name == searchToolName {
+				for _, want := range []string{"hard filters", "without a publish date"} {
+					if !strings.Contains(tool.Description, want) {
+						t.Errorf("search description missing %q:\n%s", want, tool.Description)
+					}
+				}
+			}
 		}
 		if !names[searchToolName] || !names[fetchToolName] {
 			t.Errorf("tools = %v, want %s and %s", names, searchToolName, fetchToolName)
@@ -182,6 +191,53 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("search text missing %q:\n%s", want, text)
 			}
+		}
+	})
+
+	t.Run("filters compose the query", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+		fixNow(t, time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+
+		res := callTool(t, session, searchToolName, map[string]any{
+			"query":           "deepseek",
+			"include_domains": []string{"a.example", "b.example"},
+			"time_range":      "week",
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		req, ok := api.lastSearch.Load().(deepseek.SearchRequest)
+		if !ok {
+			t.Fatal("the fake API did not receive a search request")
+		}
+		if want := "deepseek site:a.example OR site:b.example after:2026-11-28"; req.Query != want {
+			t.Errorf("upstream query = %q, want %q", req.Query, want)
+		}
+		if got := api.searchCalls.Load(); got != 1 {
+			t.Errorf("search called %d times, want 1", got)
+		}
+	})
+
+	t.Run("composed query too long", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, searchToolName, map[string]any{
+			"query":           strings.Repeat("a", maxQueryRunes-2),
+			"include_domains": []string{"a.example"},
+		})
+		if !res.IsError {
+			t.Fatal("expected a tool error for an over-long composed query")
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"query with filters is 141 characters (limit 128)", "site:a.example", "Use fewer domains or a shorter query."} {
+			if !strings.Contains(text, want) {
+				t.Errorf("error text missing %q:\n%s", want, text)
+			}
+		}
+		if got := api.searchCalls.Load(); got != 0 {
+			t.Errorf("search called %d times, want 0", got)
 		}
 	})
 
