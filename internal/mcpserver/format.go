@@ -27,16 +27,6 @@ type searchItem struct {
 	Label, Text string // Label is "Summary", "Snippet" or "Excerpt"; Text is the single variable text
 }
 
-// FetchOutput is the model-facing shape of a fetch response.
-type FetchOutput struct {
-	URL           string
-	Title         string
-	Content       string
-	ContentChars  int
-	OriginalChars int
-	Truncated     bool
-}
-
 // prepareSearchItems converts API results into the items formatSearchResult
 // renders. Each item carries at most one variable text segment.
 func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode) []searchItem {
@@ -287,25 +277,6 @@ func cutSearchText(text string, limit int) string {
 
 func cutMarker(orig int) string {
 	return fmt.Sprintf(" … [original %d bytes]", orig)
-}
-
-func formatFetchText(out FetchOutput) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# %s\n\n", display(out.Title, "(untitled)"))
-	fmt.Fprintf(&b, "URL: %s\n", out.URL)
-	b.WriteString("Fetched with DeepSeek Fetch (Markdown)\n")
-	if out.Truncated {
-		fmt.Fprintf(&b, "Length: %d chars (truncated from %d)\n", out.ContentChars, out.OriginalChars)
-	} else {
-		fmt.Fprintf(&b, "Length: %d chars\n", out.ContentChars)
-	}
-	b.WriteString("\n---\n\n")
-	if strings.TrimSpace(out.Content) == "" {
-		b.WriteString("(empty content)")
-	} else {
-		b.WriteString(out.Content)
-	}
-	return strings.TrimRight(b.String(), "\n")
 }
 
 func authorityLabel(authority int) string {

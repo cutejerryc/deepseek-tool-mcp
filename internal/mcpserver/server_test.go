@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,30 +40,17 @@ func TestValidateURL(t *testing.T) {
 	}
 }
 
-func TestFormatFetchText(t *testing.T) {
-	out := FetchOutput{
-		URL:           "https://example.com",
-		Title:         "",
-		Content:       "body",
-		ContentChars:  4,
-		OriginalChars: 10,
-		Truncated:     true,
-	}
-	text := formatFetchText(out)
-	for _, want := range []string{
-		"# (untitled)",
-		"URL: https://example.com",
-		"Length: 4 chars (truncated from 10)",
-		"body",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("formatted text missing %q:\n%s", want, text)
-		}
-	}
+// fakeAPI is a stand-in DeepSeek API server that counts fetch calls so tests
+// can prove continuation pages are served from the cache.
+type fakeAPI struct {
+	fetchCalls atomic.Int32
 }
 
-func TestMCPToolsEndToEnd(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// newFakeAPI starts a fake DeepSeek API and closes it when the test ends.
+func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
+	t.Helper()
+	api := &fakeAPI{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case deepseek.SearchPath:
 			var body deepseek.SearchRequest
@@ -87,16 +75,31 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 				}]
 			}`)
 		case deepseek.FetchPath:
-			_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
+			api.fetchCalls.Add(1)
+			var body struct {
+				URL string `json:"url"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.URL == "https://example.com/page" {
+				_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"message":"not found","type":"not_found_error"}}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer api.Close()
+	t.Cleanup(server.Close)
+	return api, server
+}
 
+// newTestClient returns a DeepSeek client that talks to baseURL.
+func newTestClient(t *testing.T, baseURL string) *deepseek.Client {
+	t.Helper()
 	client, err := deepseek.New(deepseek.Options{
 		APIKey:      "test-key",
-		BaseURL:     api.URL,
+		BaseURL:     baseURL,
 		Timeout:     5 * time.Second,
 		MaxAttempts: 1,
 		UserAgent:   "test",
@@ -104,45 +107,64 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deepseek.New: %v", err)
 	}
+	return client
+}
 
+// newTestSession connects an in-memory MCP client to a server built on client.
+func newTestSession(t *testing.T, client *deepseek.Client) *mcp.ClientSession {
+	t.Helper()
 	server := New(client, DefaultConfig(), "test", discardLogger())
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	ctx := context.Background()
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := server.Connect(ctx, serverTransport, nil)
 	if err != nil {
 		t.Fatalf("server.Connect: %v", err)
 	}
-	defer serverSession.Close()
+	t.Cleanup(func() { _ = serverSession.Close() })
 
 	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.0"}, nil)
 	clientSession, err := mcpClient.Connect(ctx, clientTransport, nil)
 	if err != nil {
 		t.Fatalf("client.Connect: %v", err)
 	}
-	defer clientSession.Close()
+	t.Cleanup(func() { _ = clientSession.Close() })
+	return clientSession
+}
 
-	tools, err := clientSession.ListTools(ctx, nil)
+// callTool calls one tool and fails the test when the protocol call fails.
+func callTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		t.Fatalf("ListTools: %v", err)
+		t.Fatalf("CallTool(%s): %v", name, err)
 	}
-	names := map[string]bool{}
-	for _, tool := range tools.Tools {
-		names[tool.Name] = true
-	}
-	if !names[searchToolName] || !names[fetchToolName] {
-		t.Errorf("tools = %v, want %s and %s", names, searchToolName, fetchToolName)
-	}
+	return res
+}
+
+func TestMCPToolsEndToEnd(t *testing.T) {
+	_, apiServer := newFakeAPI(t)
+	session := newTestSession(t, newTestClient(t, apiServer.URL))
+	ctx := context.Background()
+
+	t.Run("lists tools", func(t *testing.T) {
+		tools, err := session.ListTools(ctx, nil)
+		if err != nil {
+			t.Fatalf("ListTools: %v", err)
+		}
+		names := map[string]bool{}
+		for _, tool := range tools.Tools {
+			names[tool.Name] = true
+		}
+		if !names[searchToolName] || !names[fetchToolName] {
+			t.Errorf("tools = %v, want %s and %s", names, searchToolName, fetchToolName)
+		}
+	})
 
 	t.Run("search", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "deepseek", "count": 2},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "count": 2})
 		if res.IsError {
 			t.Fatalf("tool error: %s", toolText(t, res))
 		}
@@ -155,13 +177,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	})
 
 	t.Run("max_bytes below minimum", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "deepseek", "max_bytes": 1999},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "max_bytes": 1999})
 		if !res.IsError {
 			t.Fatal("expected tool error for max_bytes=1999")
 		}
@@ -171,13 +187,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	})
 
 	t.Run("max_bytes cannot raise the budget", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "deepseek", "max_bytes": 100000},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "max_bytes": 100000})
 		if res.IsError {
 			t.Fatalf("tool error: %s", toolText(t, res))
 		}
@@ -187,13 +197,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	})
 
 	t.Run("need_content excerpt", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "deepseek", "need_content": true},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "need_content": true})
 		if res.IsError {
 			t.Fatalf("tool error: %s", toolText(t, res))
 		}
@@ -206,31 +210,8 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("fetch truncation", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      fetchToolName,
-			Arguments: map[string]any{"url": "https://example.com/page", "max_chars": 1000},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
-		if res.IsError {
-			t.Fatalf("tool error: %s", toolText(t, res))
-		}
-		text := toolText(t, res)
-		if !strings.Contains(text, "truncated from 2000") {
-			t.Errorf("fetch text missing truncation note:\n%s", text)
-		}
-	})
-
 	t.Run("validation error", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "deepseek", "count": 99},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "count": 99})
 		if !res.IsError {
 			t.Fatal("expected tool error for count=99")
 		}
@@ -240,17 +221,107 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 	})
 
 	t.Run("api error", func(t *testing.T) {
-		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-			Name:      searchToolName,
-			Arguments: map[string]any{"query": "boom"},
-		})
-		if err != nil {
-			t.Fatalf("CallTool: %v", err)
-		}
+		res := callTool(t, session, searchToolName, map[string]any{"query": "boom"})
 		if !res.IsError {
 			t.Fatal("expected tool error")
 		}
 		if text := toolText(t, res); !strings.Contains(text, "HTTP 400") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+}
+
+func TestMCPFetch(t *testing.T) {
+	t.Run("whole document fits", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "Bytes 0–2000 of 2000 (100%)") {
+			t.Errorf("fetch text missing the whole byte range:\n%s", text)
+		}
+		if strings.Contains(text, "Next:") {
+			t.Errorf("a whole document should not offer a next page:\n%s", text)
+		}
+		if got := api.fetchCalls.Load(); got != 1 {
+			t.Errorf("fetch called %d times, want 1", got)
+		}
+	})
+
+	t.Run("continues from cache", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		args := map[string]any{"url": "https://example.com/page", "max_chars": 1000}
+		offset := 0
+		for pages := 1; ; pages++ {
+			if pages > 4 {
+				t.Fatal("more than 4 pages")
+			}
+			if offset != 0 {
+				args["offset"] = offset
+			}
+			res := callTool(t, session, fetchToolName, args)
+			if res.IsError {
+				t.Fatalf("page %d: tool error: %s", pages, toolText(t, res))
+			}
+			text := toolText(t, res)
+			if len(text) > 1000 {
+				t.Errorf("page %d is %d bytes, over the 1000-byte budget", pages, len(text))
+			}
+			if strings.HasSuffix(text, "End of document.") {
+				break
+			}
+			next, ok := nextOffsetFromPage(text)
+			if !ok {
+				t.Fatalf("page %d has no Next line:\n%s", pages, text)
+			}
+			offset = next
+		}
+		if got := api.fetchCalls.Load(); got != 1 {
+			t.Errorf("fetch called %d times across the pages, want 1", got)
+		}
+	})
+
+	t.Run("max_bytes below floor", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page", "max_bytes": 1999})
+		if !res.IsError {
+			t.Fatal("expected tool error for max_bytes=1999")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "max_bytes must be at least 2000") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+
+	t.Run("offset beyond end", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page", "offset": 5000})
+		if !res.IsError {
+			t.Fatal("expected tool error for an offset beyond the end")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "offset 5000 is beyond the end of the document (2000 bytes)") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+
+	t.Run("upstream 404", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/missing"})
+		if !res.IsError {
+			t.Fatal("expected tool error")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "HTTP 404") {
 			t.Errorf("error text = %q", text)
 		}
 	})

@@ -19,6 +19,23 @@ func docFetch(calls *int, md string) func(context.Context) (*markdown.Doc, error
 	}
 }
 
+func TestCacheStatusString(t *testing.T) {
+	tests := []struct {
+		status CacheStatus
+		want   string
+	}{
+		{CacheFresh, "fresh"},
+		{CacheHit, "hit"},
+		{CacheRefetched, "refetched"},
+		{CacheChanged, "changed"},
+	}
+	for _, tt := range tests {
+		if got := tt.status.String(); got != tt.want {
+			t.Errorf("CacheStatus(%d).String() = %q, want %q", tt.status, got, tt.want)
+		}
+	}
+}
+
 func TestDocCacheHitAvoidsRefetch(t *testing.T) {
 	c := newDocCache(4, 1<<20, time.Minute)
 	calls := 0

@@ -60,7 +60,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	logger.Printf("starting version=%s base_url=%s timeout=%s max_attempts=%d max_output_bytes=%d fetch_deadline=%s", version, baseURL, timeout, maxAttempts, cfg.MaxOutputBytes, cfg.FetchDeadline)
+	logger.Printf("starting version=%s base_url=%s timeout=%s max_attempts=%d max_output_bytes=%d fetch_deadline=%s cache_ttl=%s", version, baseURL, timeout, maxAttempts, cfg.MaxOutputBytes, cfg.FetchDeadline, cfg.CacheTTL)
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		logger.Fatalf("server stopped: %v", err)
 	}

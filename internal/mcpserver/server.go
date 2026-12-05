@@ -20,9 +20,6 @@ const (
 	maxCount           = 50
 	defaultCount       = 10
 	maxURLLength       = 8192
-	defaultMaxChars    = 60000
-	minMaxChars        = 1000
-	maxMaxChars        = 200000
 	searchToolName     = "deepseek_search"
 	fetchToolName      = "deepseek_fetch"
 	serverInstructions = `TOOL PRIORITY: DeepSeek search/fetch is a SUPPLEMENTARY retrieval backend, not a first-line search tool.
@@ -30,7 +27,8 @@ const (
 - T0 (preferred): local Playwright/browser automation, interactive browsing, and local crawlers or fetchers. Use those first for any page reachable from the local machine.
 - T1 (fallback): the deepseek_search and deepseek_fetch tools. Use them ONLY when local tooling cannot obtain the needed content: anti-bot or Cloudflare challenges, login/geo/IP restrictions, proxy-only access, or when a broad global web index is required.
 - Never re-fetch content that local tools already returned successfully.
-- Prefer deepseek_search first, then deepseek_fetch on the most promising URLs.`
+- Prefer deepseek_search first, then deepseek_fetch on the most promising URLs.
+- Output is byte-budgeted (default 18000 bytes per call). A page that does not fit ends with "Next: offset=N"; call deepseek_fetch again with that offset to continue (served from cache, no extra cost).`
 )
 
 // SearchInput is the input schema of deepseek_search.
@@ -43,17 +41,12 @@ type SearchInput struct {
 	MaxBytes     *int    `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 }
 
-// FetchInput is the input schema of deepseek_fetch.
-type FetchInput struct {
-	URL      string `json:"url" jsonschema:"Absolute http(s) URL to read (maximum 8192 characters)."`
-	MaxChars *int   `json:"max_chars,omitempty" jsonschema:"Maximum characters of Markdown to return (1000-200000). Default 60000."`
-}
-
 // New builds the MCP server with both tools registered.
 func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger) *mcp.Server {
 	if logger == nil {
 		logger = log.Default()
 	}
+	cache := newDocCache(cacheMaxEntries, cacheMaxBytes, cfg.CacheTTL)
 
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        "deepseek-search",
@@ -82,14 +75,17 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 		Name:  fetchToolName,
 		Title: "DeepSeek URL Fetch (supplementary)",
 		Description: "SUPPLEMENTARY URL reader backed by DeepSeek. Converts one http(s) page to Markdown. Use ONLY when local fetching fails " +
-			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs.",
+			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs. " +
+			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
+			"that offset to continue from the cached copy (no extra fetch cost). max_bytes can only lower the configured budget (default 18000, " +
+			"minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek URL Fetch (supplementary)",
 			ReadOnlyHint:   true,
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(true),
 		},
-	}, makeFetchHandler(client, cfg, logger))
+	}, makeFetchHandler(client, cfg, cache, logger))
 
 	return server
 }
@@ -163,47 +159,6 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 	}
 }
 
-func makeFetchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) mcp.ToolHandlerFor[FetchInput, any] {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, in FetchInput) (*mcp.CallToolResult, any, error) {
-		rawURL := strings.TrimSpace(in.URL)
-		if err := validateURL(rawURL); err != nil {
-			return nil, nil, err
-		}
-
-		maxChars := defaultMaxChars
-		if in.MaxChars != nil {
-			maxChars = *in.MaxChars
-		}
-		if maxChars < minMaxChars || maxChars > maxMaxChars {
-			return nil, nil, fmt.Errorf("max_chars must be between %d and %d", minMaxChars, maxMaxChars)
-		}
-
-		start := time.Now()
-		logger.Printf("tool=%s url_host=%s max_chars=%d", fetchToolName, urlHost(rawURL), maxChars)
-
-		resp, err := client.Fetch(ctx, rawURL)
-		if err != nil {
-			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
-			return nil, nil, fmt.Errorf("deepseek_fetch failed: %w", err)
-		}
-
-		content, truncated := truncateRunes(resp.Content, maxChars)
-		out := FetchOutput{
-			URL:           rawURL,
-			Title:         resp.Title,
-			Content:       content,
-			ContentChars:  utf8.RuneCountInString(content),
-			OriginalChars: utf8.RuneCountInString(resp.Content),
-			Truncated:     truncated,
-		}
-		logger.Printf("tool=%s ok chars=%d truncated=%t elapsed=%s", fetchToolName, out.ContentChars, truncated, time.Since(start).Round(time.Millisecond))
-
-		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: formatFetchText(out)}},
-		}, nil, nil
-	}
-}
-
 func validateURL(raw string) error {
 	if raw == "" {
 		return errors.New("url must not be empty")
@@ -233,17 +188,6 @@ func urlHost(raw string) string {
 		return "invalid"
 	}
 	return u.Host
-}
-
-func truncateRunes(s string, max int) (string, bool) {
-	if max <= 0 {
-		return "", s != ""
-	}
-	if utf8.RuneCountInString(s) <= max {
-		return s, false
-	}
-	runes := []rune(s)
-	return string(runes[:max]), true
 }
 
 func boolPtr(v bool) *bool { return &v }

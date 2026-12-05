@@ -23,6 +23,22 @@ const (
 	CacheChanged                      // fetched again after expiry and the content differs
 )
 
+// String returns the status name used in logs.
+func (s CacheStatus) String() string {
+	switch s {
+	case CacheFresh:
+		return "fresh"
+	case CacheHit:
+		return "hit"
+	case CacheRefetched:
+		return "refetched"
+	case CacheChanged:
+		return "changed"
+	default:
+		return "unknown"
+	}
+}
+
 // cacheEntry is a cached document and the time it was fetched.
 type cacheEntry struct {
 	key     string
