@@ -71,7 +71,7 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 				return nil, nil, fmt.Errorf("deepseek_fetch did not finish within %s (DEEPSEEK_FETCH_DEADLINE_SECONDS); retry this URL alone or raise the deadline", cfg.FetchDeadline)
 			}
 			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
-			return nil, nil, fmt.Errorf("deepseek_fetch failed: %w", err)
+			return nil, nil, toolFailure(fetchToolName, err)
 		}
 
 		if total := doc.ContentEnd(); offset > total {

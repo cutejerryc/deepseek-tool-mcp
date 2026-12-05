@@ -280,6 +280,7 @@ func TestIsRetryable(t *testing.T) {
 		want bool
 	}{
 		{"nil", nil, false},
+		{"408", &APIError{StatusCode: 408}, true},
 		{"429", &APIError{StatusCode: 429}, true},
 		{"500", &APIError{StatusCode: 500}, true},
 		{"503", &APIError{StatusCode: 503}, true},

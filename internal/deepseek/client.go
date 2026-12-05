@@ -309,7 +309,8 @@ func isRetryable(err error) bool {
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.StatusCode {
-		case http.StatusTooManyRequests,
+		case http.StatusRequestTimeout,
+			http.StatusTooManyRequests,
 			http.StatusInternalServerError,
 			http.StatusBadGateway,
 			http.StatusServiceUnavailable,

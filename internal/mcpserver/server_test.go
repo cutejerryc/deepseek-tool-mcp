@@ -225,8 +225,11 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		if !res.IsError {
 			t.Fatal("expected tool error")
 		}
-		if text := toolText(t, res); !strings.Contains(text, "HTTP 400") {
-			t.Errorf("error text = %q", text)
+		text := toolText(t, res)
+		for _, want := range []string{"deepseek_search failed: ", "HTTP 400", "bad query"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("error text missing %q:\n%s", want, text)
+			}
 		}
 	})
 }
@@ -321,8 +324,11 @@ func TestMCPFetch(t *testing.T) {
 		if !res.IsError {
 			t.Fatal("expected tool error")
 		}
-		if text := toolText(t, res); !strings.Contains(text, "HTTP 404") {
-			t.Errorf("error text = %q", text)
+		text := toolText(t, res)
+		for _, want := range []string{"deepseek_fetch failed: ", "HTTP 404", "not found", "use local fetching instead"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("error text missing %q:\n%s", want, text)
+			}
 		}
 	})
 }

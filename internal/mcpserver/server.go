@@ -143,7 +143,7 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 		})
 		if err != nil {
 			logger.Printf("tool=%s error=%v elapsed=%s", searchToolName, err, time.Since(start).Round(time.Millisecond))
-			return nil, nil, fmt.Errorf("deepseek_search failed: %w", err)
+			return nil, nil, toolFailure(searchToolName, err)
 		}
 
 		mode := showSummary
