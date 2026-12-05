@@ -111,6 +111,43 @@ func TestRenderPassagesBudgetTooSmall(t *testing.T) {
 	}
 }
 
+func TestRenderPassagesCapsQuestionEcho(t *testing.T) {
+	doc := markdown.Parse("", "# Guide\n\n## Setup\n\ninstall go first\n")
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	question := strings.Repeat("install ", 125) // 1000 bytes
+	text, err := renderPassages(v, "https://a.example", question, 3, 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderPassages: %v", err)
+	}
+	if len(text) > 18000 {
+		t.Errorf("rendered passages is %d bytes, over the 18000-byte budget", len(text))
+	}
+	const prefix = `Passages for "`
+	lines := strings.Split(text, "\n")
+	var header string
+	for _, l := range lines {
+		if strings.HasPrefix(l, prefix) {
+			header = l
+			break
+		}
+	}
+	if header == "" {
+		t.Fatalf("rendered passages has no Passages line:\n%s", text)
+	}
+	_, echoed, _ := strings.Cut(header, prefix)
+	echoed, _, _ = strings.Cut(echoed, `" (`)
+	if len(echoed) > 200 {
+		t.Errorf("question echo is %d bytes, want at most 200", len(echoed))
+	}
+	if !utf8.ValidString(echoed) {
+		t.Errorf("question echo is not valid UTF-8: %q", echoed)
+	}
+}
+
 func TestRenderPassagesShrinksPassageCount(t *testing.T) {
 	var md strings.Builder
 	md.WriteString("# Guide\n\n")

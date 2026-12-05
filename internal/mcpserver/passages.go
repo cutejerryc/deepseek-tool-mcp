@@ -84,7 +84,7 @@ func passageHeader(v view, url, question string, shown, topk int, status CacheSt
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", url)
-	fmt.Fprintf(&b, "Passages for \"%s\" (%d shown, topk=%d)", cleanInline(question), shown, topk)
+	fmt.Fprintf(&b, "Passages for \"%s\" (%d shown, topk=%d)", truncateBytes(cleanInline(question), 200), shown, topk)
 	if v.section != "" {
 		fmt.Fprintf(&b, "\nSection: %s", v.section)
 	}
