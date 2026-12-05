@@ -143,33 +143,47 @@ func TestRenderSummaryFooterQuotesSectionVerbatim(t *testing.T) {
 	}
 }
 
+// summarySectionFixture has an Install section with no "quasar" in its body or
+// heading path, and a later Setup section whose body contains "quasar".
+const summarySectionFixture = "# Guide\n\n## Install\n\ninstall go first\n\n## Setup\n\nquasar handles setup\n\n# Reference\n\nreference text\n"
+
 func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
-	doc := markdown.Parse("", sectionDoc)
-	part, err := resolveView(doc, "API > Quick start")
+	doc := markdown.Parse("", summarySectionFixture)
+	part, err := resolveView(doc, "Guide > Install")
 	if err != nil {
 		t.Fatalf("resolveView: %v", err)
 	}
 	if part.to == doc.ContentEnd() {
 		t.Fatalf("fixture section ends at the document end (%d), want an earlier section", part.to)
 	}
-	// The question only matches in the document's first section, outside the
-	// selected one.
-	text, err := renderSummary(context.Background(), part, "https://a.example", "guide", 3000, CacheFresh, nil)
+	const question = "quasar"
+
+	// Positive control: the question matches the body of Guide > Setup, so a
+	// whole-document summary must show that outside heading path.
+	whole, err := renderSummary(context.Background(), documentView(doc), "https://a.example", question, 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("whole-document summary: %v", err)
+	}
+	if !strings.Contains(whole, "Guide > Setup") {
+		t.Fatalf("whole-document summary with %q does not show the outside section path:\n%s", question, whole)
+	}
+
+	text, err := renderSummary(context.Background(), part, "https://a.example", question, 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("Bytes: %d", doc.ContentEnd()),
-		"Section: API > Quick start",
+		"Section: Guide > Install",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("section summary missing %q:\n%s", want, text)
 		}
 	}
-	if strings.Contains(text, "Guide > Quick start") {
+	if strings.Contains(text, "Guide > Setup") {
 		t.Errorf("section summary includes a heading path outside the section:\n%s", text)
 	}
-	if strings.Contains(text, `Matches "guide"`) {
+	if strings.Contains(text, `Matches "`+question+`"`) {
 		t.Errorf("section summary shows a match outside the section:\n%s", text)
 	}
 }
