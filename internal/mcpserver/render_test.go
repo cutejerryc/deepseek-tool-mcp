@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"regexp"
@@ -623,5 +624,166 @@ func TestRenderOutlineWithoutHeadings(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered outline missing %q:\n%s", want, text)
 		}
+	}
+}
+
+func TestRenderHeadersCapLongURL(t *testing.T) {
+	const prefix = "https://example.com/"
+	url := prefix + strings.Repeat("a", 5000-len(prefix))
+	doc := markdown.Parse("T", "# One\n\ninstall go first\n\n## Two\n\nrun the server\n")
+	v := documentView(doc)
+
+	// The URL is cut to maxURLBytes and followed by "… (+4000 bytes)". The
+	// ellipsis is 3 bytes, so the URL line is at most 5+1000+17 = 1022 bytes.
+	marker := "… (+4000 bytes)"
+	maxLine := len("URL: ") + maxURLBytes + len(marker)
+	tests := []struct {
+		mode   string
+		budget int
+		render func(budget int) (string, error)
+	}{
+		{"content", 4000, func(budget int) (string, error) {
+			return renderContent(v, url, 0, budget, CacheFresh)
+		}},
+		{"outline", 4000, func(budget int) (string, error) {
+			return renderOutline(v, url, budget, CacheFresh)
+		}},
+		{"passages", 4000, func(budget int) (string, error) {
+			return renderPassages(v, url, "install", 3, budget, CacheFresh)
+		}},
+		{"summary", 3000, func(budget int) (string, error) {
+			return renderSummary(context.Background(), v, url, "", budget, CacheFresh, nil)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.mode, func(t *testing.T) {
+			out, err := tt.render(tt.budget)
+			if err != nil {
+				t.Fatalf("%s: %v", tt.mode, err)
+			}
+			if len(out) > tt.budget {
+				t.Errorf("%s output is %d bytes, over the %d-byte budget", tt.mode, len(out), tt.budget)
+			}
+			if !utf8.ValidString(out) {
+				t.Errorf("%s output is not valid UTF-8", tt.mode)
+			}
+			line := ""
+			for _, l := range strings.Split(out, "\n") {
+				if strings.HasPrefix(l, "URL: ") {
+					line = l
+					break
+				}
+			}
+			if line == "" {
+				t.Fatalf("%s output has no URL line:\n%s", tt.mode, out)
+			}
+			if !strings.HasSuffix(line, marker) {
+				t.Errorf("%s URL line does not end with %q: %q", tt.mode, marker, line)
+			}
+			if len(line) > maxLine {
+				t.Errorf("%s URL line is %d bytes, want at most %d", tt.mode, len(line), maxLine)
+			}
+		})
+	}
+}
+
+func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
+	const url = "https://a.example"
+	heading := strings.Repeat("h", 1000) // longer than suggestPathMax
+	md := "## " + heading + "\n\nneedle " + strings.Repeat("x", 3000) + "\n\n## After\n\nshort\n"
+	doc := markdown.Parse("", md)
+	v := documentView(doc)
+
+	first, err := renderContent(v, url, 0, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("content first page: %v", err)
+	}
+	if strings.Contains(first, `section="`) {
+		t.Errorf("content first page suggests an unsuggestable section:\n%s", first)
+	}
+	for _, want := range []string{"Next: offset=", "Specific fact:"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("content first page missing %q:\n%s", want, first)
+		}
+	}
+
+	part, err := resolveView(doc, heading)
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	section, err := renderContent(part, url, 0, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("section page: %v", err)
+	}
+	if strings.Contains(section, `section="`) {
+		t.Errorf("section page suggests an unsuggestable section:\n%s", section)
+	}
+	if !regexp.MustCompile(`Next: offset=\d+\.$`).MatchString(section) {
+		t.Errorf("section page does not end with a plain Next offset:\n%s", section)
+	}
+	sectionLine := ""
+	for _, l := range strings.Split(section, "\n") {
+		if strings.HasPrefix(l, "Section: ") {
+			sectionLine = l
+			break
+		}
+	}
+	if sectionLine == "" {
+		t.Fatalf("section page has no Section line:\n%s", section)
+	}
+	if !strings.HasSuffix(sectionLine, ellipsis) {
+		t.Errorf("Section line does not end with an ellipsis: %q", sectionLine)
+	}
+	if max := len("Section: ") + maxPathBytes + len(ellipsis); len(sectionLine) > max {
+		t.Errorf("Section line is %d bytes, want at most %d", len(sectionLine), max)
+	}
+
+	outline, err := renderOutline(v, url, 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("outline: %v", err)
+	}
+	if strings.Contains(outline, `section="`) || strings.Contains(outline, "Read a section:") {
+		t.Errorf("outline suggests an unsuggestable section:\n%s", outline)
+	}
+	if !strings.Contains(outline, "Ask a question:") {
+		t.Errorf("outline footer is not the heading-less form:\n%s", outline)
+	}
+
+	passages, err := renderPassages(v, url, "needle", 3, 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("passages: %v", err)
+	}
+	if strings.Contains(passages, "Read the whole section") || strings.Contains(passages, `section="`) {
+		t.Errorf("passages suggest an unsuggestable section:\n%s", passages)
+	}
+
+	summary, err := renderSummary(context.Background(), v, url, "", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("summary: %v", err)
+	}
+	if strings.Contains(summary, "Read a section") || strings.Contains(summary, `section="`) {
+		t.Errorf("summary suggests an unsuggestable section:\n%s", summary)
+	}
+}
+
+func TestRenderOutlineClipsLongHeading(t *testing.T) {
+	heading := strings.Repeat("g", 1000)
+	md := "## " + heading + "\n\nbody\n\n## Short\n\nmore\n"
+	out, err := renderOutline(documentView(markdown.Parse("", md)), "https://a.example", 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	if strings.Contains(out, heading) {
+		t.Errorf("rendered outline prints the unclipped heading")
+	}
+	clipped := strings.Repeat("g", maxLabelBytes) + ellipsis
+	if !strings.Contains(out, clipped) {
+		t.Errorf("rendered outline missing the clipped heading %q:\n%s", clipped, out)
+	}
+	if !strings.Contains(out, "- ## ") {
+		t.Errorf("rendered outline has no heading list:\n%s", out)
+	}
+	if !utf8.ValidString(out) {
+		t.Errorf("rendered outline is not valid UTF-8")
 	}
 }

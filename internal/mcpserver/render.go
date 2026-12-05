@@ -155,10 +155,11 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 		header += "\n\n" + outlineNoHeadings
 	}
 
-	// The footer offers a section jump when the list has a heading; otherwise
-	// it only offers a question and a byte offset.
+	// The footer offers a section jump when the list has a heading that is
+	// short enough to suggest; otherwise it only offers a question and a byte
+	// offset.
 	footer := func(next int) string {
-		if firstPath == "" {
+		if firstPath == "" || !suggestable(firstPath) {
 			return fmt.Sprintf("Ask a question: question=\"…\", or start from a byte offset: offset=%d.", next)
 		}
 		return fmt.Sprintf("Read a section: section=\"%s\", or ask a question: question=\"…\", or start from a byte offset: offset=%d.", firstPath, next)
@@ -230,7 +231,7 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 func outlineHeader(v view, url string, headings int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
-	fmt.Fprintf(&b, "URL: %s\n", url)
+	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", v.doc.ContentEnd(), v.doc.LineCount(), headings)
 	writeRefetchNote(&b, status)
 	return b.String()
@@ -243,7 +244,7 @@ func outlineHeadingLine(section markdown.Section) string {
 	return fmt.Sprintf("%s- %s %s [%d–%d] %s KB L%d",
 		strings.Repeat(" ", 2*(h.Level-1)),
 		strings.Repeat("#", h.Level),
-		cleanInline(h.Text),
+		clipPath(h.Text, maxLabelBytes),
 		section.Start, section.End, kb(section.End-section.Start), h.Line)
 }
 
@@ -556,14 +557,14 @@ func contentOverhead(v view, url string, page markdown.Page, total int, status C
 func contentHeader(v view, url string, start, end, total int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
-	fmt.Fprintf(&b, "URL: %s\n", url)
+	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	pct := 100
 	if span := v.to - v.from; span > 0 {
 		pct = int(int64(end-v.from) * 100 / int64(span))
 	}
 	fmt.Fprintf(&b, "Bytes %d–%d of %d (%d%%)", start, end, total, pct)
 	if v.section != "" {
-		fmt.Fprintf(&b, "\nSection: %s", v.section)
+		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
 	writeRefetchNote(&b, status)
 	return b.String()
@@ -602,12 +603,16 @@ func contentFooter(v view, page markdown.Page, firstPage bool) string {
 		lines = append(lines, splitNote)
 	}
 	if v.scope() == "section" {
-		lines = append(lines, fmt.Sprintf("Next: offset=%d section=\"%s\".", page.Next, v.section))
+		if suggestable(v.section) {
+			lines = append(lines, fmt.Sprintf("Next: offset=%d section=\"%s\".", page.Next, v.section))
+		} else {
+			lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
+		}
 		return "\n\n" + strings.Join(lines, "\n")
 	}
 	next := fmt.Sprintf("Next: offset=%d.", page.Next)
 	if firstPage {
-		if path := v.firstHeadingPath(); path != "" {
+		if path := v.firstHeadingPath(); path != "" && suggestable(path) {
 			next += fmt.Sprintf(" Jump to a section: section=\"%s\".", path)
 		}
 		next += ` Specific fact: question="…".`
@@ -643,7 +648,7 @@ func compactOutline(v view) string {
 		}
 		entries = append(entries, fmt.Sprintf("%s %s (%s–%s KB)",
 			strings.Repeat("#", section.Heading.Level),
-			cleanInline(section.Heading.Text),
+			clipPath(section.Heading.Text, maxLabelBytes),
 			kb(section.Start), kb(section.End)))
 	}
 	if len(entries) == 0 {

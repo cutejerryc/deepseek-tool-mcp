@@ -176,3 +176,27 @@ func TestRenderPassagesShrinksPassageCount(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderPassagesClipsLongHeadingPath(t *testing.T) {
+	heading := strings.Repeat("p", 1000)
+	doc := markdown.Parse("", "## "+heading+"\n\nneedle here\n")
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	out, err := renderPassages(v, "https://a.example", "needle", 3, 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderPassages: %v", err)
+	}
+	if strings.Contains(out, heading) {
+		t.Errorf("passage label prints the unclipped heading path:\n%s", out)
+	}
+	clipped := strings.Repeat("p", maxLabelBytes) + ellipsis
+	if !strings.Contains(out, clipped) {
+		t.Errorf("passage label missing the clipped heading path %q:\n%s", clipped, out)
+	}
+	if !utf8.ValidString(out) {
+		t.Errorf("rendered passages are not valid UTF-8")
+	}
+}

@@ -261,6 +261,81 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 	}
 }
 
+func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
+	const url = "https://a.example"
+	md := strings.Repeat("x", 5000)
+	doc := markdown.Parse("", md)
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	text, err := renderSummary(context.Background(), v, url, "", 1000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	// With no question and no headings the summary is header, lead and footer.
+	parts := strings.Split(text, "\n\n")
+	if len(parts) != 3 {
+		t.Fatalf("summary has %d blocks, want header, lead and footer:\n%s", len(parts), text)
+	}
+	lead := parts[1]
+	m := regexp.MustCompile(`Continue with offset=(\d+)`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("summary has no continue hint:\n%s", text)
+	}
+	offset := mustAtoi(t, m[1])
+	if want := len(strings.TrimSuffix(lead, ellipsis)); offset != want {
+		t.Errorf("continue offset = %d, want the end of the printed lead %d", offset, want)
+	}
+	if offset >= summaryLeadBytes {
+		t.Errorf("continue offset = %d, want it before the lead page end %d", offset, summaryLeadBytes)
+	}
+
+	cont, err := renderContent(documentView(doc), url, offset, 1000, CacheFresh)
+	if err != nil {
+		t.Fatalf("continue at %d: %v", offset, err)
+	}
+	body := textBetweenRules(t, cont)
+	if body == "" {
+		t.Fatalf("continue page at %d has no body:\n%s", offset, cont)
+	}
+	if got, want := body, md[offset:offset+len(body)]; got != want {
+		t.Errorf("continue page body does not start at the printed lead end %d:\n got %q\nwant %q", offset, got, want)
+	}
+}
+
+func TestRenderSummaryCapsMatchesEcho(t *testing.T) {
+	doc := markdown.Parse("", "## Install\n\ninstall go first\n")
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	question := strings.Repeat("install ", 125) // 1000 bytes
+	text, err := renderSummary(context.Background(), v, "https://a.example", question, 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	line := ""
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, `Matches "`) {
+			line = l
+			break
+		}
+	}
+	if line == "" {
+		t.Fatalf("summary has no matches block:\n%s", text)
+	}
+	echoed, _, _ := strings.Cut(strings.TrimPrefix(line, `Matches "`), `":`)
+	if len(echoed) > maxEchoBytes {
+		t.Errorf("matches echo is %d bytes, want at most %d", len(echoed), maxEchoBytes)
+	}
+	if !utf8.ValidString(echoed) {
+		t.Errorf("matches echo is not valid UTF-8: %q", echoed)
+	}
+}
+
 func TestRenderSummaryCutsAreUTF8Safe(t *testing.T) {
 	tests := []struct {
 		name     string

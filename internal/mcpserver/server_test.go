@@ -82,7 +82,7 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				URL string `json:"url"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if body.URL == "https://example.com/page" {
+			if body.URL == "https://example.com/page" || strings.HasPrefix(body.URL, "https://example.com/long/") {
 				_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
 				return
 			}
@@ -392,6 +392,21 @@ func TestMCPFetch(t *testing.T) {
 		session := newTestSession(t, newTestClient(t, apiServer.URL))
 
 		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "mode": "summary"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "Summary (extractive") {
+			t.Errorf("fetch text missing the extractive summary:\n%s", text)
+		}
+	})
+
+	t.Run("summary caps a long url", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		const prefix = "https://example.com/long/"
+		longURL := prefix + strings.Repeat("a", 4000-len(prefix))
+		res := callTool(t, session, fetchToolName, map[string]any{"url": longURL, "mode": "summary"})
 		if res.IsError {
 			t.Fatalf("tool error: %s", toolText(t, res))
 		}

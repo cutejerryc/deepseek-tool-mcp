@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -250,9 +251,11 @@ func TestFormatSearchResultDropsLowestRankedLast(t *testing.T) {
 		{Rank: 3, Title: "C", URL: longURL, Authority: -1, Label: "Summary", Text: "third"},
 	}
 
-	text := formatSearchResult("q", 3, items, 2000)
-	if len(text) > 2000 {
-		t.Errorf("formatted text is %d bytes, over the 2000-byte budget", len(text))
+	// The long URL is capped at maxURLBytes, so the budget is lower than
+	// before the cap to keep the third result from fitting.
+	text := formatSearchResult("q", 3, items, 1200)
+	if len(text) > 1200 {
+		t.Errorf("formatted text is %d bytes, over the 1200-byte budget", len(text))
 	}
 	for _, want := range []string{"1. A", "2. B", "1 lower-ranked result(s) omitted"} {
 		if !strings.Contains(text, want) {
@@ -261,6 +264,41 @@ func TestFormatSearchResultDropsLowestRankedLast(t *testing.T) {
 	}
 	if strings.Contains(text, "3. C") {
 		t.Errorf("formatted text kept the lowest-ranked result:\n%s", text)
+	}
+}
+
+func TestSearchItemsCapLongTitleAndURL(t *testing.T) {
+	title := strings.Repeat("T", 5000)
+	const prefix = "https://example.com/"
+	url := prefix + strings.Repeat("a", 5000-len(prefix))
+	items := []searchItem{{
+		Rank:      1,
+		Title:     title,
+		URL:       url,
+		Authority: -1,
+		Label:     "Summary",
+		Text:      "body",
+	}}
+
+	text := formatSearchResult("q", 1, items, 3000)
+	if len(text) > 3000 {
+		t.Fatalf("formatted text is %d bytes, over the 3000-byte budget", len(text))
+	}
+	if strings.Contains(text, title) {
+		t.Errorf("formatted text prints the unclipped title")
+	}
+	if want := strings.Repeat("T", maxLabelBytes) + ellipsis; !strings.Contains(text, want) {
+		t.Errorf("formatted text missing the clipped title %q:\n%s", want, text)
+	}
+	if strings.Contains(text, url) {
+		t.Errorf("formatted text prints the unclipped URL")
+	}
+	marker := "… (+" + strconv.Itoa(len(url)-maxURLBytes) + " bytes)"
+	if !strings.Contains(text, marker) {
+		t.Errorf("formatted text missing the URL cap marker %q:\n%s", marker, text)
+	}
+	if !strings.Contains(text, "body") {
+		t.Errorf("formatted text dropped the result:\n%s", text)
 	}
 }
 

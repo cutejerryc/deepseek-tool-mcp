@@ -83,10 +83,10 @@ func renderPassages(v view, url string, question string, topk, budget int, statu
 func passageHeader(v view, url, question string, shown, topk int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
-	fmt.Fprintf(&b, "URL: %s\n", url)
-	fmt.Fprintf(&b, "Passages for \"%s\" (%d shown, topk=%d)", truncateBytes(cleanInline(question), 200), shown, topk)
+	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
+	fmt.Fprintf(&b, "Passages for \"%s\" (%d shown, topk=%d)", echoQuestion(question), shown, topk)
 	if v.section != "" {
-		fmt.Fprintf(&b, "\nSection: %s", v.section)
+		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
 	writeRefetchNote(&b, status)
 	return b.String()
@@ -97,13 +97,14 @@ func passageLabel(p markdown.Passage) string {
 	if p.Heading == "" {
 		return fmt.Sprintf("[%d–%d]\n", p.Start, p.End)
 	}
-	return fmt.Sprintf("[%d–%d] %s\n", p.Start, p.End, p.Heading)
+	return fmt.Sprintf("[%d–%d] %s\n", p.Start, p.End, clipPath(p.Heading, maxLabelBytes))
 }
 
-// passageFooter renders the hints after the last passage.
+// passageFooter renders the hints after the last passage. A heading path that
+// is too long to suggest is left out; a clipped path would not resolve.
 func passageFooter(first markdown.Passage, topk int) string {
 	parts := make([]string, 0, 2)
-	if first.Heading != "" {
+	if first.Heading != "" && suggestable(first.Heading) {
 		parts = append(parts, fmt.Sprintf("Read the whole section: section=\"%s\".", first.Heading))
 	}
 	if topk < maxTopK {

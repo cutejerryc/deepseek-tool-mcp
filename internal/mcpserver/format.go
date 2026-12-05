@@ -269,8 +269,8 @@ func renderSearchItem(item searchItem, limit int) string {
 // appends the text; otherwise it ends with the blank line after the item.
 func searchItemFixed(item searchItem) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d. %s\n", item.Rank, display(item.Title, "(untitled)"))
-	fmt.Fprintf(&b, "   URL: %s\n", item.URL)
+	fmt.Fprintf(&b, "%d. %s\n", item.Rank, clipPath(display(item.Title, "(untitled)"), maxLabelBytes))
+	fmt.Fprintf(&b, "   URL: %s\n", headerURL(item.URL))
 
 	meta := make([]string, 0, 4)
 	if item.Site != nil && strings.TrimSpace(*item.Site) != "" {

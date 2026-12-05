@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
@@ -30,45 +31,72 @@ func renderSummary(ctx context.Context, v view, url string, question string, bud
 		budget = summaryMaxBytes
 	}
 	total := v.doc.ContentEnd()
+	heading := v.firstHeadingPath()
 
-	// The lead page is block-aligned and independent of the budget; the footer
-	// names its end so every layout variant continues from the same offset.
+	// The lead page is block-aligned and independent of the budget. The footer
+	// names the continuation of the printed lead: a lead that is cut or left
+	// out continues from the first source byte it did not print, a whole one
+	// from its end.
 	page, pageOK := v.doc.ContentPage(v.from, v.to, summaryLeadBytes)
-	continues := pageOK && page.End < v.contentEnd()
-	footer := summaryFooter(v.firstHeadingPath(), continues, page.End)
+	next := page.Start
+	if pageOK {
+		_, next = summaryLeadText(page, 0)
+	}
+	footer := summaryFooter(heading, pageOK && next < v.contentEnd(), next)
 
-	// The header and footer are the floor: below them no summary exists. The
-	// header grows with the extracted byte count, so reserving its widest form
-	// keeps the parts below from pushing the result over the budget.
+	// The header and the footer of the minimal layout are the floor: below
+	// them no summary exists. The header grows with the extracted byte count,
+	// so reserving its widest form keeps the parts below from pushing the
+	// result over the budget.
+	widestHeader := len(summaryHeader(v, url, total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
 	need := len(summaryHeader(v, url, total, 0, status)) + len("\n\n") + len(footer)
 	if budget < need {
 		return "", &BudgetTooSmallError{Budget: budget, Need: need}
 	}
-	avail := budget - len(summaryHeader(v, url, total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status)) - len("\n\n") - len(footer)
 
-	// Matching passages are reserved before the lead and the outline.
-	matches, extracted := "", 0
-	if question != "" {
-		matches, extracted = summaryMatches(v, question, avail)
-	}
-	used := 0
-	if matches != "" {
-		used = len("\n\n") + len(matches)
-	}
-
-	var lead string
-	if pageOK {
-		limit := avail - used - len("\n\n")
-		if limit > summaryLeadBytes {
-			limit = summaryLeadBytes
+	// The footer depends on how much of the lead is printed, and the lead limit
+	// depends on the footer. Start from the empty-lead footer, which leaves the
+	// most room, and never let the limit grow: a footer that matches the
+	// printed lead ends the loop, and a shorter one cannot restart it.
+	limit := summaryLeadBytes
+	var matches, lead string
+	var extracted int
+	for {
+		avail := budget - widestHeader - len("\n\n") - len(footer)
+		matches, extracted = "", 0
+		if question != "" {
+			matches, extracted = summaryMatches(v, question, avail)
 		}
-		if limit > 0 {
-			lead = summaryLeadText(page, limit)
+		used := 0
+		if matches != "" {
+			used = len("\n\n") + len(matches)
+		}
+		leadLimit := avail - used - len("\n\n")
+		if leadLimit > limit {
+			leadLimit = limit
+		}
+		lead, next = "", page.Start
+		if pageOK {
+			lead, next = summaryLeadText(page, leadLimit)
 		}
 		if lead != "" {
 			used += len("\n\n") + len(lead)
 			extracted += len(lead)
 		}
+		nextFooter := summaryFooter(heading, pageOK && next < v.contentEnd(), next)
+		if nextFooter == footer {
+			break
+		}
+		footer = nextFooter
+		limit = leadLimit
+	}
+	avail := budget - widestHeader - len("\n\n") - len(footer)
+	used := 0
+	if matches != "" {
+		used = len("\n\n") + len(matches)
+	}
+	if lead != "" {
+		used += len("\n\n") + len(lead)
 	}
 
 	// The outline is the first part to go when the budget is tight.
@@ -94,10 +122,10 @@ func renderSummary(ctx context.Context, v view, url string, question string, bud
 func summaryHeader(v view, url string, total, extracted int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n", contentTitle(v.doc.Title))
-	fmt.Fprintf(&b, "URL: %s\n", url)
+	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	fmt.Fprintf(&b, "Bytes: %d", total)
 	if v.section != "" {
-		fmt.Fprintf(&b, "\nSection: %s", v.section)
+		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
 	fmt.Fprintf(&b, "\nSummary (extractive, %d bytes)", extracted)
 	writeRefetchNote(&b, status)
@@ -105,10 +133,12 @@ func summaryHeader(v view, url string, total, extracted int, status CacheStatus)
 }
 
 // summaryFooter renders the hints after a summary. heading is the view's first
-// heading path, and continues says whether the lead page left content to read.
+// heading path, and continues says whether content follows offset next. A
+// heading path that is too long to suggest is left out; a clipped path would
+// not resolve.
 func summaryFooter(heading string, continues bool, next int) string {
 	parts := make([]string, 0, 3)
-	if heading != "" {
+	if heading != "" && suggestable(heading) {
 		parts = append(parts, fmt.Sprintf("Read a section: section=\"%s\"", heading))
 	}
 	if continues {
@@ -128,14 +158,29 @@ func summaryFooter(heading string, continues bool, next int) string {
 	}
 }
 
-// summaryLeadText cuts page to limit bytes. A page that ends inside a block is
-// cut at a sentence boundary when one lies near the limit.
-func summaryLeadText(page markdown.Page, limit int) string {
-	if len(page.Text) <= limit {
-		return page.Text
+// summaryLeadText cuts page to limit bytes and returns the text to print and
+// the offset at which a reader continues after it. A page that ends inside a
+// block is cut at a sentence boundary when one lies near the limit. A cut lead
+// continues after the source bytes it printed, so the ellipsis marker of a
+// hard cut is not counted as text.
+func summaryLeadText(page markdown.Page, limit int) (text string, next int) {
+	s := page.Text
+	if s == "" || len(s) <= limit {
+		return s, page.End
 	}
-	kept, _, _ := cutText(page.Text, limit)
-	return kept
+	if limit < len(ellipsis) {
+		return "", page.Start
+	}
+	if end := blockEnd(s, limit); end > 0 {
+		text = strings.TrimRightFunc(s[:end], unicode.IsSpace)
+		return text, page.Start + len(text)
+	}
+	if end := sentenceEnd(s, limit); end > 0 {
+		text = strings.TrimRightFunc(s[:end], unicode.IsSpace)
+		return text, page.Start + len(text)
+	}
+	kept := truncateBytes(s, limit-len(ellipsis))
+	return kept + ellipsis, page.Start + len(kept)
 }
 
 // summaryMatches renders at most summaryPassageMax passages that match
@@ -152,7 +197,7 @@ func summaryMatches(v view, question string, avail int) (string, int) {
 	if len(passages) == 0 {
 		return "", 0
 	}
-	head := fmt.Sprintf("Matches \"%s\":", cleanInline(question))
+	head := fmt.Sprintf("Matches \"%s\":", echoQuestion(question))
 	for n := len(passages); n >= 1; n-- {
 		fixed := len("\n\n") + len(head) + 1
 		for i := 0; i < n; i++ {
