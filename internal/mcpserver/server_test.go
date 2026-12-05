@@ -333,6 +333,19 @@ func TestMCPFetch(t *testing.T) {
 		}
 	})
 
+	t.Run("outline ignores offset", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "mode": "outline", "offset": 99999})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "## Steps") {
+			t.Errorf("outline text missing a heading:\n%s", text)
+		}
+	})
+
 	t.Run("section", func(t *testing.T) {
 		_, apiServer := newFakeAPI(t)
 		session := newTestSession(t, newTestClient(t, apiServer.URL))

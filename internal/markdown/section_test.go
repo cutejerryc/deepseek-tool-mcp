@@ -67,6 +67,18 @@ func TestResolveSection(t *testing.T) {
 	}
 }
 
+func TestResolveSectionEmptyQueryNotFound(t *testing.T) {
+	doc := markdown.Parse("", sectionDoc)
+
+	for _, path := range []string{"", ">", "  ", "***"} {
+		_, err := doc.ResolveSection(path)
+		var missing *markdown.SectionNotFoundError
+		if !errors.As(err, &missing) {
+			t.Errorf("ResolveSection(%q) error = %v, want *SectionNotFoundError", path, err)
+		}
+	}
+}
+
 func TestResolveSectionAmbiguousListsAtMostFive(t *testing.T) {
 	doc := markdown.Parse("", strings.Repeat("## Topic\n\nbody\n\n", 7))
 

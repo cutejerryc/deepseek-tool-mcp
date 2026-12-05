@@ -551,6 +551,28 @@ func TestRenderOutlineTruncatesBlocks(t *testing.T) {
 	}
 }
 
+func TestRenderOutlineSuggestsSectionVerbatim(t *testing.T) {
+	const heading = `Using "go run"`
+	doc := markdown.Parse("", "## "+heading+"\n\nbody\n")
+
+	text, err := renderOutline(documentView(doc), "https://a.example", 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	if want := `section="Using "go run""`; !strings.Contains(text, want) {
+		t.Errorf("rendered outline missing the unescaped section path %q:\n%s", want, text)
+	}
+	if _, err := doc.ResolveSection(heading); err != nil {
+		t.Errorf("ResolveSection(%q): %v", heading, err)
+	}
+}
+
+func TestSnapForwardNegative(t *testing.T) {
+	if got := snapForward("é", -1); got != 0 {
+		t.Errorf("snapForward(\"é\", -1) = %d, want 0", got)
+	}
+}
+
 func TestRenderOutlineWithoutHeadings(t *testing.T) {
 	text, err := renderOutline(documentView(markdown.Parse("", "para one\n\npara two\n\n")), "https://a.example", 18000, CacheFresh)
 	if err != nil {
