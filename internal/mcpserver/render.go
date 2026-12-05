@@ -493,6 +493,9 @@ func minimalPage(v view, offset int) (markdown.Page, int, bool) {
 
 // snapForward returns the first UTF-8 boundary at or after i.
 func snapForward(s string, i int) int {
+	if i < 0 {
+		return 0
+	}
 	for i < len(s) && !utf8.RuneStart(s[i]) {
 		i++
 	}
