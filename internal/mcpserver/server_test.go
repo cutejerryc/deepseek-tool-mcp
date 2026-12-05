@@ -200,7 +200,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		t.Fatalf("deepseek.New: %v", err)
 	}
 
-	server := New(client, "test", log.New(io.Discard, "", 0))
+	server := New(client, DefaultConfig(), "test", discardLogger())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -297,6 +297,10 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 			t.Errorf("error text = %q", text)
 		}
 	})
+}
+
+func discardLogger() *log.Logger {
+	return log.New(io.Discard, "", 0)
 }
 
 func toolText(t *testing.T, res *mcp.CallToolResult) string {

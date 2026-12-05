@@ -51,7 +51,7 @@ type FetchInput struct {
 }
 
 // New builds the MCP server with both tools registered.
-func New(client *deepseek.Client, version string, logger *log.Logger) *mcp.Server {
+func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger) *mcp.Server {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -77,7 +77,7 @@ func New(client *deepseek.Client, version string, logger *log.Logger) *mcp.Serve
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(true),
 		},
-	}, makeSearchHandler(client, logger))
+	}, makeSearchHandler(client, cfg, logger))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:  fetchToolName,
@@ -90,12 +90,12 @@ func New(client *deepseek.Client, version string, logger *log.Logger) *mcp.Serve
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(true),
 		},
-	}, makeFetchHandler(client, logger))
+	}, makeFetchHandler(client, cfg, logger))
 
 	return server
 }
 
-func makeSearchHandler(client *deepseek.Client, logger *log.Logger) mcp.ToolHandlerFor[SearchInput, any] {
+func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) mcp.ToolHandlerFor[SearchInput, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in SearchInput) (*mcp.CallToolResult, any, error) {
 		query := strings.TrimSpace(in.Query)
 		if query == "" {
@@ -155,7 +155,7 @@ func makeSearchHandler(client *deepseek.Client, logger *log.Logger) mcp.ToolHand
 	}
 }
 
-func makeFetchHandler(client *deepseek.Client, logger *log.Logger) mcp.ToolHandlerFor[FetchInput, any] {
+func makeFetchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) mcp.ToolHandlerFor[FetchInput, any] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in FetchInput) (*mcp.CallToolResult, any, error) {
 		rawURL := strings.TrimSpace(in.URL)
 		if err := validateURL(rawURL); err != nil {

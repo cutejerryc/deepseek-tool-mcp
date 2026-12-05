@@ -40,6 +40,11 @@ func main() {
 	timeout := envDuration(logger, "DEEPSEEK_TIMEOUT_SECONDS", 120*time.Second)
 	maxAttempts := envInt(logger, "DEEPSEEK_MAX_ATTEMPTS", 3)
 
+	cfg, err := mcpserver.LoadConfig(os.Getenv, logger)
+	if err != nil {
+		logger.Fatalf("invalid configuration: %v", err)
+	}
+
 	client, err := deepseek.New(deepseek.Options{
 		APIKey:      apiKey,
 		BaseURL:     baseURL,
@@ -51,11 +56,11 @@ func main() {
 		logger.Fatalf("invalid configuration: %v", err)
 	}
 
-	server := mcpserver.New(client, version, logger)
+	server := mcpserver.New(client, cfg, version, logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	logger.Printf("starting version=%s base_url=%s timeout=%s max_attempts=%d", version, baseURL, timeout, maxAttempts)
+	logger.Printf("starting version=%s base_url=%s timeout=%s max_attempts=%d max_output_bytes=%d fetch_deadline=%s", version, baseURL, timeout, maxAttempts, cfg.MaxOutputBytes, cfg.FetchDeadline)
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		logger.Fatalf("server stopped: %v", err)
 	}
