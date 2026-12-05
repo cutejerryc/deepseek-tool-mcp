@@ -9,6 +9,7 @@ import (
 // Page is one block-aligned slice of document content.
 type Page struct {
 	Text       string // Markdown[Start:End] without leading or trailing newlines
+	TextStart  int    // offset of Text[0] in Markdown: Start plus the leading newlines trimmed from Text
 	Start, End int
 	Next       int  // End when End < To, otherwise -1
 	To         int  // end of the requested read range
@@ -134,18 +135,24 @@ func (d *Doc) newPage(start, end, to int) (Page, bool) {
 	if end <= start {
 		return Page{}, false
 	}
+	text := strings.Trim(d.Markdown[start:end], "\r\n")
+	textStart := start
+	for textStart < end && (d.Markdown[textStart] == '\r' || d.Markdown[textStart] == '\n') {
+		textStart++
+	}
 	next := -1
 	if end < to {
 		next = end
 	}
 	return Page{
-		Text:  strings.Trim(d.Markdown[start:end], "\r\n"),
-		Start: start,
-		End:   end,
-		Next:  next,
-		To:    to,
-		Total: d.ContentEnd(),
-		Split: endsInsideBlock(d.Blocks, end),
+		Text:      text,
+		TextStart: textStart,
+		Start:     start,
+		End:       end,
+		Next:      next,
+		To:        to,
+		Total:     d.ContentEnd(),
+		Split:     endsInsideBlock(d.Blocks, end),
 	}, true
 }
 

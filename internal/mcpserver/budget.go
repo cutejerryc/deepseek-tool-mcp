@@ -59,22 +59,28 @@ func truncateBytes(s string, max int) string {
 
 // cutText shortens s to at most limit bytes, preferring a paragraph break, then
 // a line break, then a sentence end near the limit.
-// It returns the kept text, the original byte length and whether a cut happened.
-func cutText(s string, limit int) (kept string, orig int, cut bool) {
+// It returns the kept text, the number of source bytes that appear in it, the
+// original byte length and whether a cut happened. The ellipsis a hard cut
+// appends is not source text, and whitespace trimmed at a block or sentence
+// boundary is not counted.
+func cutText(s string, limit int) (kept string, printed, orig int, cut bool) {
 	orig = len(s)
 	if orig <= limit {
-		return s, orig, false
+		return s, orig, orig, false
 	}
 	if limit < len(ellipsis) {
-		return "", orig, true
+		return "", 0, orig, true
 	}
 	if end := blockEnd(s, limit); end > 0 {
-		return strings.TrimRightFunc(s[:end], unicode.IsSpace), orig, true
+		kept = strings.TrimRightFunc(s[:end], unicode.IsSpace)
+		return kept, len(kept), orig, true
 	}
 	if end := sentenceEnd(s, limit); end > 0 {
-		return strings.TrimRightFunc(s[:end], unicode.IsSpace), orig, true
+		kept = strings.TrimRightFunc(s[:end], unicode.IsSpace)
+		return kept, len(kept), orig, true
 	}
-	return truncateBytes(s, limit-len(ellipsis)) + ellipsis, orig, true
+	kept = truncateBytes(s, limit-len(ellipsis))
+	return kept + ellipsis, len(kept), orig, true
 }
 
 // blockEnd returns the last byte offset in [limit/2, limit] at which the text

@@ -67,7 +67,7 @@ func renderPassages(v view, url string, question string, topk, budget int, statu
 				b.WriteString("\n\n")
 			}
 			b.WriteString(passageLabel(passage))
-			text, _, _ := cutText(v.doc.Markdown[passage.Start:passage.End], limit)
+			text, _, _, _ := cutText(v.doc.Markdown[passage.Start:passage.End], limit)
 			b.WriteString(text)
 		}
 		if footer != "" {

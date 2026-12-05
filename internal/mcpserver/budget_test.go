@@ -45,29 +45,33 @@ func TestResolveBudget(t *testing.T) {
 
 func TestCutText(t *testing.T) {
 	tests := []struct {
-		name     string
-		in       string
-		limit    int
-		want     string
-		wantOrig int
-		wantCut  bool
+		name        string
+		in          string
+		limit       int
+		want        string
+		wantPrinted int
+		wantOrig    int
+		wantCut     bool
 	}{
-		{"sentence boundary", "First sentence. Second one ends.", 30, "First sentence.", 32, true},
-		{"sentence boundary keeps closers", "He said \"Done.\" Next part here.", 18, "He said \"Done.\"", 31, true},
-		{"unicode sentence boundary", "第一句话。第二句话。", 20, "第一句话。", 30, true},
-		{"paragraph boundary", "First paragraph.\n\nSecond paragraph is much longer.", 34, "First paragraph.", 50, true},
-		{"line boundary", "First line here\nSecond line is much longer.", 30, "First line here", 43, true},
-		{"newline after a sentence", "He said \"Done.\"\nNext line here and longer.", 28, "He said \"Done.\"", 42, true},
-		{"hard cut", "abcdefghijklmnopqrstuvwxyz", 10, "abcdefg…", 26, true},
-		{"hard cut multibyte", "汉字汉字汉字", 8, "汉…", 18, true},
-		{"limit below ellipsis", "abcdef", 2, "", 6, true},
-		{"fits", "short", 100, "short", 5, false},
+		{"sentence boundary", "First sentence. Second one ends.", 30, "First sentence.", 15, 32, true},
+		{"sentence boundary keeps closers", "He said \"Done.\" Next part here.", 18, "He said \"Done.\"", 15, 31, true},
+		{"unicode sentence boundary", "第一句话。第二句话。", 20, "第一句话。", 15, 30, true},
+		{"paragraph boundary", "First paragraph.\n\nSecond paragraph is much longer.", 34, "First paragraph.", 16, 50, true},
+		{"line boundary", "First line here\nSecond line is much longer.", 30, "First line here", 15, 43, true},
+		{"newline after a sentence", "He said \"Done.\"\nNext line here and longer.", 28, "He said \"Done.\"", 15, 42, true},
+		{"hard cut", "abcdefghijklmnopqrstuvwxyz", 10, "abcdefg…", 7, 26, true},
+		{"hard cut multibyte", "汉字汉字汉字", 8, "汉…", 3, 18, true},
+		{"limit below ellipsis", "abcdef", 2, "", 0, 6, true},
+		{"fits", "short", 100, "short", 5, 5, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			kept, orig, cut := cutText(tt.in, tt.limit)
+			kept, printed, orig, cut := cutText(tt.in, tt.limit)
 			if kept != tt.want {
 				t.Errorf("cutText(%q, %d) kept = %q, want %q", tt.in, tt.limit, kept, tt.want)
+			}
+			if printed != tt.wantPrinted {
+				t.Errorf("cutText(%q, %d) printed = %d, want %d", tt.in, tt.limit, printed, tt.wantPrinted)
 			}
 			if orig != tt.wantOrig {
 				t.Errorf("cutText(%q, %d) orig = %d, want %d", tt.in, tt.limit, orig, tt.wantOrig)
@@ -83,6 +87,9 @@ func TestCutText(t *testing.T) {
 			}
 			if tt.wantCut && kept != strings.TrimRightFunc(kept, unicode.IsSpace) {
 				t.Errorf("cutText(%q, %d) kept %q, which ends with whitespace", tt.in, tt.limit, kept)
+			}
+			if printed > len(kept) || printed > len(tt.in) || kept[:printed] != tt.in[:printed] {
+				t.Errorf("cutText(%q, %d) printed = %d, not the source bytes kept", tt.in, tt.limit, printed)
 			}
 		})
 	}

@@ -435,6 +435,8 @@ func finishPage(v view, page markdown.Page) markdown.Page {
 	if page.Next == -1 || page.End < v.contentEnd() {
 		return page
 	}
+	// This re-slices Text from the same page.Start, so it trims the same
+	// leading newlines and page.TextStart still points at Text[0].
 	page.Text = strings.Trim(v.doc.Markdown[page.Start:v.to], "\r\n")
 	page.End = v.to
 	page.Next = -1

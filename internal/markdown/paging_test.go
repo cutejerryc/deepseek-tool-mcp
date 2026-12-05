@@ -253,6 +253,38 @@ func TestContentPageRejectsEmptyRanges(t *testing.T) {
 	}
 }
 
+func TestContentPageTextStartSkipsLeadingNewlines(t *testing.T) {
+	tests := []struct {
+		name     string
+		md       string
+		wantText string
+		wantAt   int
+	}{
+		{"no blank lines", "body\n", "body", 0},
+		{"lf blank line", "\nbody\n", "body", 1},
+		{"lf blank lines", "\n\nbody\n", "body", 2},
+		{"crlf blank lines", "\r\n\r\nbody\r\n", "body", 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := markdown.Parse("", tt.md)
+			p, ok := doc.ContentPage(0, doc.ContentEnd(), 100)
+			if !ok {
+				t.Fatalf("ContentPage(0, %d, 100) not ok", doc.ContentEnd())
+			}
+			if got, want := p.Text, tt.wantText; got != want {
+				t.Errorf("page.Text = %q, want %q", got, want)
+			}
+			if got, want := p.TextStart, tt.wantAt; got != want {
+				t.Errorf("page.TextStart = %d, want %d", got, want)
+			}
+			if got, want := doc.Markdown[p.TextStart:p.TextStart+len(p.Text)], p.Text; got != want {
+				t.Errorf("Markdown[TextStart:TextStart+len(Text)] = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestContentPageStopsAtRequestedEnd(t *testing.T) {
 	doc := markdown.Parse("", "abcdef\n\nmore\n")
 	p, ok := doc.ContentPage(0, 3, 100)

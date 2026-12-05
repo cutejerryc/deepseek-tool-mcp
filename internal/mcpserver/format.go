@@ -299,7 +299,7 @@ func cutSearchText(text string, limit int) string {
 		return text
 	}
 	marker := cutMarker(len(text))
-	kept, _, _ := cutText(text, limit)
+	kept, _, _, _ := cutText(text, limit)
 	if strings.HasSuffix(kept, ellipsis) {
 		marker = strings.TrimPrefix(marker, " "+ellipsis)
 	}

@@ -305,6 +305,109 @@ func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
 	}
 }
 
+func TestRenderSummaryContinueOffsetAfterLeadingNewlines(t *testing.T) {
+	const url = "https://a.example"
+	paragraph := strings.Repeat("abcdefghij", 500) // one 5000-byte line
+	tests := []struct {
+		name   string
+		prefix string
+	}{
+		{"lf", "\n"},
+		{"crlf", "\r\n\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			md := tt.prefix + paragraph
+			doc := markdown.Parse("", md)
+			v, err := resolveView(doc, "")
+			if err != nil {
+				t.Fatalf("resolveView: %v", err)
+			}
+			text, err := renderSummary(context.Background(), v, url, "", 1000, CacheFresh, nil)
+			if err != nil {
+				t.Fatalf("renderSummary: %v", err)
+			}
+			parts := strings.Split(text, "\n\n")
+			if len(parts) != 3 {
+				t.Fatalf("summary has %d blocks, want header, lead and footer:\n%s", len(parts), text)
+			}
+			lead := strings.TrimSuffix(parts[1], ellipsis)
+			m := regexp.MustCompile(`Continue with offset=(\d+)`).FindStringSubmatch(text)
+			if m == nil {
+				t.Fatalf("summary has no continue hint:\n%s", text)
+			}
+			offset := mustAtoi(t, m[1])
+			if want := len(tt.prefix) + len(lead); offset != want {
+				t.Errorf("continue offset = %d, want the printed lead end %d (text starts at %d)", offset, want, len(tt.prefix))
+			}
+			if !strings.HasPrefix(md[len(tt.prefix):], lead) {
+				t.Errorf("printed lead is not the source after the %q prefix", tt.prefix)
+			}
+			cont, err := renderContent(documentView(doc), url, offset, 1000, CacheFresh)
+			if err != nil {
+				t.Fatalf("continue at %d: %v", offset, err)
+			}
+			contBody := textBetweenRules(t, cont)
+			if contBody == "" {
+				t.Fatalf("continue page at %d has no body:\n%s", offset, cont)
+			}
+			if !strings.HasPrefix(md[len(tt.prefix):], lead+contBody) {
+				t.Errorf("continuation body at %d does not start with the first unprinted byte", offset)
+			}
+		})
+	}
+}
+
+func TestRenderSummaryPrintsWholeLead(t *testing.T) {
+	const url = "https://a.example"
+	doc := markdown.Parse("", strings.Repeat("x", 1200))
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	whole := strings.Repeat("x", 1200)
+	for _, budget := range []int{1320, 1330, 1340} {
+		text, err := renderSummary(context.Background(), v, url, "", budget, CacheFresh, nil)
+		if err != nil {
+			t.Fatalf("budget %d: %v", budget, err)
+		}
+		if len(text) > budget {
+			t.Errorf("budget %d: summary is %d bytes", budget, len(text))
+		}
+		if !strings.Contains(text, whole) {
+			t.Errorf("budget %d: summary does not print the whole 1200-byte lead:\n%s", budget, text)
+		}
+		if strings.Contains(text, "Continue with offset=") {
+			t.Errorf("budget %d: a whole lead offers a continuation:\n%s", budget, text)
+		}
+	}
+}
+
+func TestRenderSummaryCutLeadAtRangeEndOffersContinue(t *testing.T) {
+	const url = "https://a.example"
+	doc := markdown.Parse("", strings.Repeat("x", 1200))
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	text, err := renderSummary(context.Background(), v, url, "", 500, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if len(text) > 500 {
+		t.Errorf("summary is %d bytes, over the 500-byte budget", len(text))
+	}
+	m := regexp.MustCompile(`Continue with offset=(\d+)`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("a cut lead at the range end offers no continuation:\n%s", text)
+	}
+	offset := mustAtoi(t, m[1])
+	if offset <= 0 || offset >= doc.ContentEnd() {
+		t.Errorf("continue offset = %d, want inside (0, %d)", offset, doc.ContentEnd())
+	}
+}
+
 func TestRenderSummaryCapsMatchesEcho(t *testing.T) {
 	doc := markdown.Parse("", "## Install\n\ninstall go first\n")
 	v, err := resolveView(doc, "")
