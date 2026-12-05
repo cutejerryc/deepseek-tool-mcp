@@ -1,6 +1,7 @@
 package markdown_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +47,21 @@ func TestParseHeadingsSectionsAndPaths(t *testing.T) {
 	if got, want := markdown.Parse("Given", md).Title, "Given"; got != want {
 		t.Errorf("Parse(\"Given\", md).Title = %q, want %q", got, want)
 	}
+	if got, want := doc.Length(), len(md); got != want {
+		t.Errorf("Length() = %d, want %d", got, want)
+	}
+	if got, want := doc.Sections[0].Heading.Norm, "guide"; got != want {
+		t.Errorf("Sections[0].Heading.Norm = %q, want %q", got, want)
+	}
+	if got, want := doc.Sections[2].Heading.Line, 13; got != want {
+		t.Errorf("Sections[2].Heading.Line = %d, want %d", got, want)
+	}
+	if got, want := doc.Sections[0].Heading.Start, 0; got != want {
+		t.Errorf("Sections[0].Heading.Start = %d, want %d", got, want)
+	}
+	if got, want := doc.Sections[0].Heading.End, len("# Guide\n"); got != want {
+		t.Errorf("Sections[0].Heading.End = %d, want %d", got, want)
+	}
 }
 
 func TestNormalizeTitle(t *testing.T) {
@@ -55,6 +71,7 @@ func TestNormalizeTitle(t *testing.T) {
 		{"Fast\tStart ", "fast start"},
 		{"安装 `go`", "安装 go"},
 		{"<b>Bold</b> text", "bold text"},
+		{"[A](https://x/A_(b))", "a"},
 	}
 	for _, tt := range tests {
 		if got := markdown.NormalizeTitle(tt.in); got != tt.want {
@@ -89,6 +106,33 @@ func TestParseHandlesCRLF(t *testing.T) { // Review Focus 1
 	const rest = "\r\n## B\r\n\r\nmore\r\n"
 	if got := doc.Markdown[page.Next:]; !strings.HasPrefix(got, rest) {
 		t.Errorf("Markdown[Next:] = %q, want prefix %q", got, rest)
+	}
+}
+
+func TestParsePathPartsUseNormalizedTitles(t *testing.T) {
+	doc := markdown.Parse("", "## **API**\n\n## C#\n")
+	api := doc.Sections[0].Heading
+	if got, want := api.Path, "**API**"; got != want {
+		t.Errorf("Heading.Path = %q, want %q", got, want)
+	}
+	if got, want := api.PathParts, []string{"api"}; !slices.Equal(got, want) {
+		t.Errorf("Heading.PathParts = %v, want %v", got, want)
+	}
+	if got, want := doc.Sections[1].Heading.Text, "C#"; got != want {
+		t.Errorf("Heading.Text = %q, want %q", got, want)
+	}
+}
+
+func TestFenceClosesOnlyOnABareRun(t *testing.T) {
+	doc := markdown.Parse("", "```\n```go\n# still fenced\n```\n\n# Heading\n")
+	if got, want := len(doc.Sections), 1; got != want {
+		t.Fatalf("len(Sections) = %d, want %d", got, want)
+	}
+	if got, want := doc.Sections[0].Heading.Text, "Heading"; got != want {
+		t.Errorf("Heading.Text = %q, want %q", got, want)
+	}
+	if got, want := len(doc.Blocks), 2; got != want {
+		t.Errorf("len(Blocks) = %d, want %d", got, want)
 	}
 }
 

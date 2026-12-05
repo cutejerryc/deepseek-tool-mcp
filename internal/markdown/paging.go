@@ -54,12 +54,18 @@ func (d *Doc) ContentPage(from, to, limit int) (Page, bool) {
 
 	// Resume a block that an earlier page cut.
 	if bi < len(d.Blocks) && d.Blocks[bi].Start < start {
-		complete := false
-		pageEnd, complete = d.fillLines(start, d.Blocks[bi].End, end, limit, start, pageEnd)
-		if !complete {
-			return d.newPage(start, pageEnd, end)
+		b := d.Blocks[bi]
+		if b.End <= end && b.End-start <= limit {
+			pageEnd = b.End
+			bi++
+		} else {
+			complete := false
+			pageEnd, complete = d.fillLines(start, b.End, end, limit, start, pageEnd)
+			if !complete {
+				return d.newPage(start, pageEnd, end)
+			}
+			bi++
 		}
-		bi++
 	}
 
 	for bi < len(d.Blocks) {
@@ -71,6 +77,16 @@ func (d *Doc) ContentPage(from, to, limit int) (Page, bool) {
 			pageEnd = b.End
 			bi++
 			continue
+		}
+		// A block that fits a page by itself is left whole for the next page
+		// instead of being split after the content already taken.
+		if b.End <= end && b.End-b.Start <= limit {
+			if pageEnd == start && b.Start-start <= limit {
+				// A page that starts in blank space takes only the gap so the
+				// block still gets a page of its own.
+				pageEnd = b.Start
+			}
+			break
 		}
 		complete := false
 		pageEnd, complete = d.fillLines(b.Start, b.End, end, limit, start, pageEnd)

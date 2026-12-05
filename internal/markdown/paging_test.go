@@ -70,6 +70,90 @@ func TestContentPageIsBlockAlignedAndLossless(t *testing.T) {
 	}
 }
 
+func TestContentPageKeepsStraddlingTableAndFenceWhole(t *testing.T) {
+	prefix := strings.Repeat("x", 30)
+	table := "| a | b |\n|---|---|\n| 1 | 2 |\n"
+	md := prefix + "\n\n" + table
+	doc := markdown.Parse("", md)
+
+	p, ok := doc.ContentPage(0, doc.ContentEnd(), 45)
+	if !ok {
+		t.Fatal("ContentPage(0, ContentEnd(), 45) not ok")
+	}
+	if got, want := p.Text, prefix; got != want {
+		t.Errorf("page.Text = %q, want %q", got, want)
+	}
+	// The paragraph block ends after its newline, at byte 31.
+	if got, want := p.End, 31; got != want {
+		t.Errorf("page.End = %d, want %d", got, want)
+	}
+	if got, want := p.Next, 31; got != want {
+		t.Errorf("page.Next = %d, want %d", got, want)
+	}
+	if p.Split {
+		t.Error("page.Split = true, want false")
+	}
+
+	next, ok := doc.ContentPage(p.Next, doc.ContentEnd(), 45)
+	if !ok {
+		t.Fatal("ContentPage(p.Next, ContentEnd(), 45) not ok")
+	}
+	if got, want := next.Text, strings.TrimSuffix(table, "\n"); got != want {
+		t.Errorf("next.Text = %q, want %q", got, want)
+	}
+	if got, want := next.Start, p.Next; got != want {
+		t.Errorf("next.Start = %d, want %d", got, want)
+	}
+	if got, want := next.End, len(md); got != want {
+		t.Errorf("next.End = %d, want %d", got, want)
+	}
+	if got, want := next.Next, -1; got != want {
+		t.Errorf("next.Next = %d, want %d", got, want)
+	}
+	if next.Split {
+		t.Error("next.Split = true, want false")
+	}
+
+	// The whole table is also returned when the caller resumes at byte 30.
+	at30, ok := doc.ContentPage(30, doc.ContentEnd(), 45)
+	if !ok {
+		t.Fatal("ContentPage(30, ContentEnd(), 45) not ok")
+	}
+	if got, want := at30.Text, strings.TrimSuffix(table, "\n"); got != want {
+		t.Errorf("page at 30 Text = %q, want %q", got, want)
+	}
+
+	fence := "```go\na := 1\nb := 2\nc := 3\n```\n"
+	fenceMD := prefix + "\n\n" + fence
+	fenceDoc := markdown.Parse("", fenceMD)
+	fp, ok := fenceDoc.ContentPage(0, fenceDoc.ContentEnd(), 45)
+	if !ok {
+		t.Fatal("fence ContentPage(0, ContentEnd(), 45) not ok")
+	}
+	if got, want := fp.Text, prefix; got != want {
+		t.Errorf("fence page.Text = %q, want %q", got, want)
+	}
+	if got, want := fp.End, 31; got != want {
+		t.Errorf("fence page.End = %d, want %d", got, want)
+	}
+	if fp.Split {
+		t.Error("fence page.Split = true, want false")
+	}
+	fp2, ok := fenceDoc.ContentPage(fp.Next, fenceDoc.ContentEnd(), 45)
+	if !ok {
+		t.Fatal("fence ContentPage(fp.Next, ContentEnd(), 45) not ok")
+	}
+	if got, want := fp2.Text, strings.TrimSuffix(fence, "\n"); got != want {
+		t.Errorf("fence page2.Text = %q, want %q", got, want)
+	}
+	if got, want := fp2.End, len(fenceMD); got != want {
+		t.Errorf("fence page2.End = %d, want %d", got, want)
+	}
+	if fp2.Split {
+		t.Error("fence page2.Split = true, want false")
+	}
+}
+
 func TestContentPageSplitsOversizedBlockAtLines(t *testing.T) {
 	md := strings.Repeat("x", 100) + "\n" + strings.Repeat("y", 100) + "\n\nafter\n"
 	doc := markdown.Parse("", md)

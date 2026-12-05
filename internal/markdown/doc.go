@@ -215,17 +215,26 @@ type fence struct {
 
 func (f fence) active() bool { return f.char != 0 }
 
-// closes reports whether line closes the fence.
+// closes reports whether line closes the fence. A closing run may only be
+// followed by spaces or tabs.
 func (f fence) closes(line string) bool {
 	indent, ok := fenceIndent(line)
 	if !ok {
 		return false
 	}
-	count := 0
-	for i := indent; i < len(line) && line[i] == f.char; i++ {
-		count++
+	i := indent
+	for i < len(line) && line[i] == f.char {
+		i++
 	}
-	return count >= f.count
+	if i-indent < f.count {
+		return false
+	}
+	for ; i < len(line); i++ {
+		if line[i] != ' ' && line[i] != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // openFence reports the fence line opens, if any.
@@ -276,7 +285,16 @@ func atxHeading(line string) (int, string, bool) {
 		return 0, "", false
 	}
 	text := strings.TrimSpace(rest)
-	text = strings.TrimSpace(strings.TrimRight(text, "#"))
+	if i := len(text); i > 0 {
+		j := i
+		for j > 0 && text[j-1] == '#' {
+			j--
+		}
+		// A closing run counts only when a space or tab precedes it.
+		if j < i && (j == 0 || text[j-1] == ' ' || text[j-1] == '\t') {
+			text = strings.TrimSpace(text[:j])
+		}
+	}
 	return level, text, true
 }
 
@@ -345,13 +363,30 @@ func dropLinkTargets(s string) string {
 			b.WriteByte(s[i])
 			continue
 		}
-		end := strings.IndexByte(s[close+2:], ')')
+		end := matchParen(s, close+1)
 		if end < 0 {
 			b.WriteByte(s[i])
 			continue
 		}
 		b.WriteString(s[i+1 : close])
-		i = close + 2 + end
+		i = end
 	}
 	return b.String()
+}
+
+// matchParen returns the index of the parenthesis closing the one at open.
+func matchParen(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
