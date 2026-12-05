@@ -64,7 +64,7 @@ func cutText(s string, limit int) (kept string, orig int, cut bool) {
 	if orig <= limit {
 		return s, orig, false
 	}
-	if limit <= 0 {
+	if limit < len(ellipsis) {
 		return "", orig, true
 	}
 	if end := sentenceEnd(s, limit); end > 0 {

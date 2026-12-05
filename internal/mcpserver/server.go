@@ -23,8 +23,6 @@ const (
 	defaultMaxChars    = 60000
 	minMaxChars        = 1000
 	maxMaxChars        = 200000
-	maxContentPerItem  = 20000
-	maxContentTotal    = 120000
 	searchToolName     = "deepseek_search"
 	fetchToolName      = "deepseek_fetch"
 	serverInstructions = `TOOL PRIORITY: DeepSeek search/fetch is a SUPPLEMENTARY retrieval backend, not a first-line search tool.
@@ -42,6 +40,7 @@ type SearchInput struct {
 	OriQuestion  *string `json:"ori_question,omitempty" jsonschema:"The user's original question (1-128 characters) to help the search engine infer intent. Optional."`
 	Localization *string `json:"localization,omitempty" jsonschema:"Optional IP address used to localize results. Usually omit."`
 	NeedContent  *bool   `json:"need_content,omitempty" jsonschema:"Include page body text for each result (default false). Increases latency and token usage; prefer deepseek_fetch on selected URLs."`
+	MaxBytes     *int    `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 }
 
 // FetchInput is the input schema of deepseek_fetch.
@@ -131,6 +130,11 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 
 		needContent := in.NeedContent != nil && *in.NeedContent
 
+		budget, err := resolveBudget(cfg.MaxOutputBytes, in.MaxBytes, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+
 		start := time.Now()
 		logger.Printf("tool=%s count=%d need_content=%t query_chars=%d", searchToolName, count, needContent, utf8.RuneCountInString(query))
 
@@ -146,11 +150,15 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 			return nil, nil, fmt.Errorf("deepseek_search failed: %w", err)
 		}
 
-		out := buildSearchOutput(query, count, needContent, resp.Results)
-		logger.Printf("tool=%s ok results=%d elapsed=%s", searchToolName, out.Returned, time.Since(start).Round(time.Millisecond))
+		mode := showSummary
+		if needContent {
+			mode = showExcerpt
+		}
+		items := prepareSearchItems(resp.Results, mode)
+		logger.Printf("tool=%s ok results=%d elapsed=%s", searchToolName, len(items), time.Since(start).Round(time.Millisecond))
 
 		return &mcp.CallToolResult{
-			Content: []mcp.Content{&mcp.TextContent{Text: formatSearchText(out)}},
+			Content: []mcp.Content{&mcp.TextContent{Text: formatSearchResult(query, count, items, budget)}},
 		}, nil, nil
 	}
 }

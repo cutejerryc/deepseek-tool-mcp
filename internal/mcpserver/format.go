@@ -2,35 +2,29 @@ package mcpserver
 
 import (
 	"fmt"
+	"math"
+	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/deepseek"
 )
 
-// SearchOutput is the model-facing shape of a search response.
-type SearchOutput struct {
-	Query            string
-	Requested        int
-	Returned         int
-	NeedContent      bool
-	ContentTruncated bool
-	Results          []SearchItem
-}
+// searchTextMode selects the variable text rendered for each search result.
+type searchTextMode int
 
-// SearchItem is one result in a SearchOutput.
-type SearchItem struct {
-	Rank             int
-	Title            string
-	URL              string
-	Snippet          string
-	Summary          string
-	Content          string
-	ContentTruncated bool
-	SiteName         *string
-	Date             *string
-	Authority        int
-	RerankScore      float64
+const (
+	showSummary searchTextMode = iota // Summary, falling back to Snippet when empty
+	showExcerpt                       // body opening, replacing Summary
+)
+
+// searchItem is one result in a formatted search response.
+type searchItem struct {
+	Rank        int
+	Title, URL  string
+	Site, Date  *string
+	Authority   int
+	Score       float64
+	Label, Text string // Label is "Summary", "Snippet" or "Excerpt"; Text is the single variable text
 }
 
 // FetchOutput is the model-facing shape of a fetch response.
@@ -43,104 +37,249 @@ type FetchOutput struct {
 	Truncated     bool
 }
 
-func buildSearchOutput(query string, requested int, needContent bool, results []deepseek.SearchResult) SearchOutput {
-	out := SearchOutput{
-		Query:       query,
-		Requested:   requested,
-		Returned:    len(results),
-		NeedContent: needContent,
-		Results:     make([]SearchItem, 0, len(results)),
-	}
-
-	budget := maxContentTotal
+// prepareSearchItems converts API results into the items formatSearchResult
+// renders. Each item carries at most one variable text segment.
+func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode) []searchItem {
+	items := make([]searchItem, len(results))
 	for i, r := range results {
-		item := SearchItem{
-			Rank:        i + 1,
-			Title:       r.Title,
-			URL:         r.URL,
-			Snippet:     r.Snippet,
-			Summary:     r.Summary,
-			SiteName:    r.SiteName,
-			Date:        r.Date,
-			Authority:   r.Authority,
-			RerankScore: r.RerankScore,
+		item := searchItem{
+			Rank:      i + 1,
+			Title:     r.Title,
+			URL:       r.URL,
+			Site:      r.SiteName,
+			Date:      r.Date,
+			Authority: r.Authority,
+			Score:     r.RerankScore,
 		}
-
-		if needContent && r.Content != "" {
-			limit := maxContentPerItem
-			if budget < limit {
-				limit = budget
+		if mode == showExcerpt {
+			if text := cleanInline(r.Content); text != "" {
+				item.Label, item.Text = "Excerpt", text
+			} else if text := cleanInline(r.Snippet); text != "" {
+				item.Label, item.Text = "Snippet", text
 			}
-			if limit <= 0 {
-				item.ContentTruncated = true
-				out.ContentTruncated = true
-			} else {
-				content, truncated := truncateRunes(r.Content, limit)
-				item.Content = content
-				item.ContentTruncated = truncated
-				budget -= utf8.RuneCountInString(content)
-				if truncated {
-					out.ContentTruncated = true
-				}
+		} else {
+			if text := cleanInline(r.Summary); text != "" {
+				item.Label, item.Text = "Summary", text
+			} else if text := cleanInline(r.Snippet); text != "" {
+				item.Label, item.Text = "Snippet", text
 			}
 		}
-
-		out.Results = append(out.Results, item)
+		items[i] = item
 	}
-	return out
+	return items
 }
 
-func formatSearchText(out SearchOutput) string {
-	var b strings.Builder
-	b.WriteString("DeepSeek supplementary web search\n")
-	fmt.Fprintf(&b, "Query: %s\n", cleanInline(out.Query))
-	fmt.Fprintf(&b, "Requested: %d | Returned: %d\n", out.Requested, out.Returned)
-
-	if out.Returned == 0 {
-		b.WriteString("\nNo results. Broaden the query, remove site:/after: filters, or retry with fewer operators.")
-		return b.String()
+// sharedLimit returns the per-result text limit that fits budget, or
+// math.MaxInt when every text already fits. markers holds the byte size of the
+// cut marker that will follow each text.
+func sharedLimit(lengths, markers []int, budget int) int {
+	if len(lengths) == 0 {
+		return math.MaxInt
 	}
 
-	b.WriteString("\n")
-	for _, item := range out.Results {
-		fmt.Fprintf(&b, "%d. %s\n", item.Rank, display(item.Title, "(untitled)"))
-		fmt.Fprintf(&b, "   URL: %s\n", item.URL)
+	total := 0
+	for _, length := range lengths {
+		total += length
+	}
+	if total <= budget {
+		return math.MaxInt
+	}
 
-		meta := make([]string, 0, 4)
-		if item.SiteName != nil && strings.TrimSpace(*item.SiteName) != "" {
-			meta = append(meta, "Site: "+cleanInline(*item.SiteName))
-		}
-		if item.Date != nil && strings.TrimSpace(*item.Date) != "" {
-			meta = append(meta, "Published: "+cleanInline(*item.Date))
-		}
-		meta = append(meta, "Authority: "+authorityLabel(item.Authority))
-		meta = append(meta, fmt.Sprintf("Score: %.2f", item.RerankScore))
-		fmt.Fprintf(&b, "   %s\n", strings.Join(meta, " | "))
+	order := make([]int, len(lengths))
+	for i := range order {
+		order[i] = i
+	}
+	sort.Slice(order, func(a, b int) bool {
+		return lengths[order[a]] > lengths[order[b]]
+	})
 
-		switch {
-		case strings.TrimSpace(item.Summary) != "":
-			fmt.Fprintf(&b, "   Summary: %s\n", strings.TrimSpace(item.Summary))
-		case strings.TrimSpace(item.Snippet) != "":
-			fmt.Fprintf(&b, "   Snippet: %s\n", strings.TrimSpace(item.Snippet))
-		}
+	uncut := total
+	cutMarkers := 0
+	for j := 1; j <= len(order); j++ {
+		idx := order[j-1]
+		uncut -= lengths[idx]
+		cutMarkers += markerSize(markers, idx)
 
-		if item.Content != "" {
-			b.WriteString("   Content:\n")
-			b.WriteString(item.Content)
-			if !strings.HasSuffix(item.Content, "\n") {
-				b.WriteString("\n")
-			}
+		limit := (budget - uncut - cutMarkers) / j
+		// The j longest texts share the remaining budget. This split works
+		// only when the limit still covers every text left uncut.
+		if j == len(order) || limit >= lengths[order[j]] {
+			return limit
 		}
-		if item.ContentTruncated {
-			b.WriteString("   [content truncated]\n")
+	}
+	return 0
+}
+
+func markerSize(markers []int, i int) int {
+	if i < len(markers) {
+		return markers[i]
+	}
+	return 0
+}
+
+// searchFit describes how many results fit into an item area of avail bytes.
+type searchFit struct {
+	kept    int // number of leading results that are rendered
+	cut     int // number of rendered results whose text is cut
+	omitted int // number of results dropped to fit
+	limit   int // shared text limit; math.MaxInt when nothing is cut
+}
+
+// fitSearchItems keeps the longest prefix of items whose fixed parts,
+// variable texts and markers fit in avail bytes.
+func fitSearchItems(items []searchItem, avail int) searchFit {
+	for kept := len(items); kept > 0; kept-- {
+		if fit, ok := fitSearchPrefix(items[:kept], avail); ok {
+			fit.omitted = len(items) - kept
+			return fit
 		}
+	}
+	return searchFit{omitted: len(items)}
+}
+
+func fitSearchPrefix(items []searchItem, avail int) (searchFit, bool) {
+	lengths := make([]int, len(items))
+	markers := make([]int, len(items))
+	fixedSum := 0
+	minimum := 0
+	for i, item := range items {
+		fixed := len(searchItemFixed(item))
+		if item.Text == "" {
+			fixedSum += fixed
+			continue
+		}
+		fixedSum += fixed + 2 // newline after the text line plus the blank line
+		lengths[i] = len(item.Text)
+		markers[i] = len(cutMarker(len(item.Text)))
+		// A text either fits whole or pays for its marker; a cut text also
+		// reserves the ellipsis floor that cutText keeps when its limit is
+		// below 3 bytes.
+		minimum += min(lengths[i], markers[i]+len(ellipsis))
+	}
+	if fixedSum+minimum > avail {
+		return searchFit{}, false
+	}
+
+	limit := sharedLimit(lengths, markers, avail-fixedSum)
+
+	need := fixedSum
+	cut := 0
+	for i, length := range lengths {
+		if length == 0 {
+			continue
+		}
+		if length <= limit {
+			need += length
+			continue
+		}
+		cut++
+		// A cut text never renders more than the shared limit or its marker.
+		need += max(limit, markers[i])
+	}
+	if need > avail {
+		return searchFit{}, false
+	}
+	return searchFit{kept: len(items), cut: cut, limit: limit}, true
+}
+
+// formatSearchResult renders search results within budget bytes. All variable
+// texts share one limit; the lowest-ranked results are dropped only when their
+// fixed lines cannot fit.
+func formatSearchResult(query string, requested int, items []searchItem, budget int) string {
+	var header strings.Builder
+	header.WriteString("DeepSeek supplementary web search\n")
+	fmt.Fprintf(&header, "Query: %s\n", cleanInline(query))
+	fmt.Fprintf(&header, "Requested: %d | Returned: %d\n\n", requested, len(items))
+	head := header.String()
+
+	if len(items) == 0 {
+		return head + "No results. Broaden the query, remove site:/after: filters, or retry with fewer operators."
+	}
+
+	// The footer depends on how many results are cut or dropped, so grow it
+	// until a pass fits together with its own notes.
+	var fit searchFit
+	footer := ""
+	for {
+		fit = fitSearchItems(items, budget-len(head)-len(footer))
+		next := searchFooter(fit)
+		if len(next) <= len(footer) {
+			footer = next
+			break
+		}
+		footer = next
+	}
+
+	if fit.kept == 0 {
+		return head + fmt.Sprintf("Note: no result fits in %d bytes; raise max_bytes.", budget)
+	}
+
+	var b strings.Builder
+	b.WriteString(head)
+	for _, item := range items[:fit.kept] {
+		b.WriteString(renderSearchItem(item, fit.limit))
+	}
+	b.WriteString(footer)
+	return b.String()
+}
+
+func searchFooter(fit searchFit) string {
+	notes := make([]string, 0, 2)
+	if fit.cut > 0 {
+		notes = append(notes, fmt.Sprintf("Note: results share a %d-byte limit for page text; %d result(s) were cut. Need full text? Call deepseek_fetch on a URL.", fit.limit, fit.cut))
+	}
+	if fit.omitted > 0 {
+		notes = append(notes, fmt.Sprintf("Note: %d lower-ranked result(s) omitted to fit; lower count or raise max_bytes.", fit.omitted))
+	}
+	return strings.Join(notes, "\n")
+}
+
+func renderSearchItem(item searchItem, limit int) string {
+	fixed := searchItemFixed(item)
+	if item.Text == "" {
+		return fixed
+	}
+	return fixed + cutSearchText(item.Text, limit) + "\n\n"
+}
+
+// searchItemFixed renders everything in an item except its variable text. For
+// an item with text the result ends with the "Label: " prefix and the caller
+// appends the text; otherwise it ends with the blank line after the item.
+func searchItemFixed(item searchItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d. %s\n", item.Rank, display(item.Title, "(untitled)"))
+	fmt.Fprintf(&b, "   URL: %s\n", item.URL)
+
+	meta := make([]string, 0, 4)
+	if item.Site != nil && strings.TrimSpace(*item.Site) != "" {
+		meta = append(meta, "Site: "+cleanInline(*item.Site))
+	}
+	if item.Date != nil && strings.TrimSpace(*item.Date) != "" {
+		meta = append(meta, "Published: "+cleanInline(*item.Date))
+	}
+	meta = append(meta, "Authority: "+authorityLabel(item.Authority))
+	meta = append(meta, fmt.Sprintf("Score: %.2f", item.Score))
+	fmt.Fprintf(&b, "   %s\n", strings.Join(meta, " | "))
+
+	if item.Text != "" {
+		fmt.Fprintf(&b, "   %s: ", item.Label)
+	} else {
 		b.WriteString("\n")
 	}
+	return b.String()
+}
 
-	if out.ContentTruncated {
-		b.WriteString("Note: page text was truncated to keep the response within budget. Use deepseek_fetch on a URL for its full content.\n")
+func cutSearchText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
 	}
-	return strings.TrimRight(b.String(), "\n")
+	marker := cutMarker(len(text))
+	kept, _, _ := cutText(text, limit-len(marker))
+	return kept + marker
+}
+
+func cutMarker(orig int) string {
+	return fmt.Sprintf(" … [original %d bytes]", orig)
 }
 
 func formatFetchText(out FetchOutput) string {

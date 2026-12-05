@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/deepseek"
 
@@ -37,100 +36,6 @@ func TestValidateURL(t *testing.T) {
 		if (err != nil) != tt.wantErr {
 			t.Errorf("%s: validateURL(%q) error = %v, wantErr %t", tt.name, tt.url, err, tt.wantErr)
 		}
-	}
-}
-
-func TestBuildSearchOutputContentBudget(t *testing.T) {
-	big := strings.Repeat("好", 50000)
-	results := make([]deepseek.SearchResult, 7)
-	for i := range results {
-		results[i] = deepseek.SearchResult{
-			Title:   "t",
-			URL:     "https://example.com",
-			Content: big,
-		}
-	}
-
-	out := buildSearchOutput("q", 7, true, results)
-	total := 0
-	for i, item := range out.Results {
-		total += utf8.RuneCountInString(item.Content)
-		if i < 6 {
-			if !item.ContentTruncated {
-				t.Errorf("result %d should be marked truncated", i)
-			}
-			if n := utf8.RuneCountInString(item.Content); n != maxContentPerItem {
-				t.Errorf("result %d content = %d runes, want %d", i, n, maxContentPerItem)
-			}
-		}
-	}
-	if total != maxContentTotal {
-		t.Errorf("total content = %d runes, want %d", total, maxContentTotal)
-	}
-	if out.Results[6].Content != "" || !out.Results[6].ContentTruncated {
-		t.Errorf("last result should have content omitted and marked truncated: %+v", out.Results[6])
-	}
-	if !out.ContentTruncated {
-		t.Error("output should be marked truncated")
-	}
-}
-
-func TestBuildSearchOutputWithoutContent(t *testing.T) {
-	out := buildSearchOutput("q", 1, false, []deepseek.SearchResult{{
-		Title:   "t",
-		URL:     "https://example.com",
-		Content: "should not appear",
-	}})
-	if out.Results[0].Content != "" {
-		t.Errorf("content = %q, want empty when need_content=false", out.Results[0].Content)
-	}
-	if out.ContentTruncated {
-		t.Error("should not be marked truncated")
-	}
-}
-
-func TestFormatSearchText(t *testing.T) {
-	site := "Example"
-	date := "2026-11-01T00:00:00Z"
-	out := SearchOutput{
-		Query:     "deepseek",
-		Requested: 10,
-		Returned:  1,
-		Results: []SearchItem{{
-			Rank:        1,
-			Title:       "Result A",
-			URL:         "https://example.com/a",
-			Summary:     "summary text",
-			SiteName:    &site,
-			Date:        &date,
-			Authority:   4,
-			RerankScore: 2.5,
-		}},
-	}
-
-	text := formatSearchText(out)
-	for _, want := range []string{
-		"DeepSeek supplementary web search",
-		"Query: deepseek",
-		"Requested: 10 | Returned: 1",
-		"1. Result A",
-		"URL: https://example.com/a",
-		"Site: Example",
-		"Published: 2026-11-01T00:00:00Z",
-		"Authority: 4/4 (high)",
-		"Score: 2.50",
-		"Summary: summary text",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("formatted text missing %q:\n%s", want, text)
-		}
-	}
-}
-
-func TestFormatSearchTextEmpty(t *testing.T) {
-	text := formatSearchText(SearchOutput{Query: "nothing", Requested: 5})
-	if !strings.Contains(text, "No results.") {
-		t.Errorf("unexpected empty-result text:\n%s", text)
 	}
 }
 

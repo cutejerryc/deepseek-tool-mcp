@@ -56,6 +56,7 @@ func TestCutText(t *testing.T) {
 		{"unicode sentence boundary", "第一句话。第二句话。", 20, "第一句话。", 30, true},
 		{"hard cut", "abcdefghijklmnopqrstuvwxyz", 10, "abcdefg…", 26, true},
 		{"hard cut multibyte", "汉字汉字汉字", 8, "汉…", 18, true},
+		{"limit below ellipsis", "abcdef", 2, "", 6, true},
 		{"fits", "short", 100, "short", 5, false},
 	}
 	for _, tt := range tests {
