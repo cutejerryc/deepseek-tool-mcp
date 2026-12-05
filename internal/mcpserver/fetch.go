@@ -29,6 +29,57 @@ type FetchInput struct {
 	Offset   *int   `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0."`
 	MaxBytes *int   `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 	MaxChars *int   `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
+	Mode     string `json:"mode,omitempty" jsonschema:"content (default) or outline. outline lists headings with byte ranges and sizes instead of page text."`
+}
+
+// fetchMode selects which view of a fetched document deepseek_fetch returns.
+type fetchMode int
+
+const (
+	modeContent fetchMode = iota
+	modeOutline
+)
+
+// fetchOptions holds the validated per-call options of deepseek_fetch.
+type fetchOptions struct {
+	offset int
+	budget int
+	mode   fetchMode
+}
+
+// parseFetchOptions validates the call's options and fills in the defaults.
+func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
+	maxChars := defaultMaxChars
+	if in.MaxChars != nil {
+		maxChars = *in.MaxChars
+	}
+	if maxChars < minMaxChars || maxChars > maxMaxChars {
+		return fetchOptions{}, fmt.Errorf("max_chars must be between %d and %d", minMaxChars, maxMaxChars)
+	}
+	budget, err := resolveBudget(cfg.MaxOutputBytes, in.MaxBytes, in.MaxChars)
+	if err != nil {
+		return fetchOptions{}, err
+	}
+
+	offset := 0
+	if in.Offset != nil {
+		offset = *in.Offset
+	}
+	if offset < 0 {
+		return fetchOptions{}, errors.New("offset must be 0 or greater")
+	}
+
+	mode := modeContent
+	switch strings.ToLower(strings.TrimSpace(in.Mode)) {
+	case "", "content":
+		mode = modeContent
+	case "outline":
+		mode = modeOutline
+	default:
+		return fetchOptions{}, errors.New("mode must be one of content, outline")
+	}
+
+	return fetchOptions{offset: offset, budget: budget, mode: mode}, nil
 }
 
 // makeFetchHandler returns the deepseek_fetch handler. Documents are loaded
@@ -40,24 +91,9 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 			return nil, nil, err
 		}
 
-		maxChars := defaultMaxChars
-		if in.MaxChars != nil {
-			maxChars = *in.MaxChars
-		}
-		if maxChars < minMaxChars || maxChars > maxMaxChars {
-			return nil, nil, fmt.Errorf("max_chars must be between %d and %d", minMaxChars, maxMaxChars)
-		}
-		budget, err := resolveBudget(cfg.MaxOutputBytes, in.MaxBytes, in.MaxChars)
+		opts, err := parseFetchOptions(in, cfg)
 		if err != nil {
 			return nil, nil, err
-		}
-
-		offset := 0
-		if in.Offset != nil {
-			offset = *in.Offset
-		}
-		if offset < 0 {
-			return nil, nil, errors.New("offset must be 0 or greater")
 		}
 
 		start := time.Now()
@@ -74,18 +110,18 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 			return nil, nil, toolFailure(fetchToolName, err)
 		}
 
-		if total := doc.ContentEnd(); offset > total {
-			return nil, nil, fmt.Errorf("offset %d is beyond the end of the document (%d bytes)", offset, total)
+		if total := doc.ContentEnd(); opts.offset > total {
+			return nil, nil, fmt.Errorf("offset %d is beyond the end of the document (%d bytes)", opts.offset, total)
 		}
 
-		text, err := renderContent(doc, rawURL, offset, budget, status)
+		text, err := renderDocument(ctx, doc, rawURL, opts, status)
 		if err != nil {
 			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
 			return nil, nil, err
 		}
 
 		logger.Printf("tool=%s url_host=%s offset=%d budget=%d bytes=%d status=%s elapsed=%s",
-			fetchToolName, urlHost(rawURL), offset, budget, len(text), status, time.Since(start).Round(time.Millisecond))
+			fetchToolName, urlHost(rawURL), opts.offset, opts.budget, len(text), status, time.Since(start).Round(time.Millisecond))
 
 		return &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},

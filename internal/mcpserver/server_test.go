@@ -255,6 +255,19 @@ func TestMCPFetch(t *testing.T) {
 		}
 	})
 
+	t.Run("outline mode", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page", "mode": "outline"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "No headings in this page.") {
+			t.Errorf("outline text missing the no-headings note:\n%s", text)
+		}
+	})
+
 	t.Run("continues from cache", func(t *testing.T) {
 		api, apiServer := newFakeAPI(t)
 		session := newTestSession(t, newTestClient(t, apiServer.URL))

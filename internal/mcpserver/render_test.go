@@ -303,3 +303,86 @@ func mustAtoi(t *testing.T, s string) int {
 	}
 	return n
 }
+
+func TestRenderOutline(t *testing.T) {
+	md := "# A\n\ntext\n\n## B\n\nmore\n\n# C\n\nx\n"
+	text, err := renderOutline(markdown.Parse("T", md), "https://a.example", 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	for _, want := range []string{
+		"# T",
+		"Bytes: 30 | Lines: 11 | Headings: 3",
+		"- # A [0–23] 0.0 KB L1",
+		"  - ## B [11–23] 0.0 KB L5",
+		"- # C [23–30] 0.0 KB L9",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendered outline missing %q:\n%s", want, text)
+		}
+	}
+	if !strings.HasSuffix(text, "Start reading at a byte offset: offset=0.") {
+		t.Errorf("rendered outline does not end with the offset line:\n%s", text)
+	}
+}
+
+func TestRenderOutlineTruncatesKeepingFooter(t *testing.T) {
+	var md strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&md, "## H%d\n\n", i)
+	}
+	doc := markdown.Parse("", md.String())
+
+	text, err := renderOutline(doc, "https://a.example", 300, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	if len(text) > 300 {
+		t.Errorf("rendered outline is %d bytes, over the 300-byte budget:\n%s", len(text), text)
+	}
+	m := regexp.MustCompile(`\(\+(\d+) more headings not shown`).FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("rendered outline has no truncation note:\n%s", text)
+	}
+	more := mustAtoi(t, m[1])
+	if more < 1 {
+		t.Errorf("truncation note says %d more headings, want at least 1:\n%s", more, text)
+	}
+	if want := fmt.Sprintf("Start reading at a byte offset: offset=%d.", 7*(10-more)); !strings.HasSuffix(text, want) {
+		t.Errorf("rendered outline does not end with %q:\n%s", want, text)
+	}
+}
+
+func TestRenderOutlineBudgetTooSmall(t *testing.T) {
+	var md strings.Builder
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&md, "## H%d\n\n", i)
+	}
+	text, err := renderOutline(markdown.Parse("", md.String()), "https://a.example", 120, CacheFresh)
+	if err == nil {
+		t.Fatalf("renderOutline returned %q, want an error", text)
+	}
+	var tooSmall *BudgetTooSmallError
+	if !errors.As(err, &tooSmall) {
+		t.Fatalf("renderOutline error = %v, want *BudgetTooSmallError", err)
+	}
+	if tooSmall.Budget != 120 {
+		t.Errorf("BudgetTooSmallError.Budget = %d, want 120", tooSmall.Budget)
+	}
+}
+
+func TestRenderOutlineWithoutHeadings(t *testing.T) {
+	text, err := renderOutline(markdown.Parse("", "para one\n\npara two\n\n"), "https://a.example", 18000, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderOutline: %v", err)
+	}
+	for _, want := range []string{
+		"No headings in this page.",
+		"[0–9] para one",
+		"[10–19] para two",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendered outline missing %q:\n%s", want, text)
+		}
+	}
+}

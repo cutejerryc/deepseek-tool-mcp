@@ -77,7 +77,8 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 		Description: "SUPPLEMENTARY URL reader backed by DeepSeek. Converts one http(s) page to Markdown. Use ONLY when local fetching fails " +
 			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs. " +
 			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
-			"that offset to continue from the cached copy (no extra fetch cost). max_bytes can only lower the configured budget (default 18000, " +
+			"that offset to continue from the cached copy (no extra fetch cost). mode=outline lists the page's headings with byte ranges and " +
+			"sizes instead of page text. max_bytes can only lower the configured budget (default 18000, " +
 			"minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek URL Fetch (supplementary)",

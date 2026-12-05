@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -19,7 +20,147 @@ const (
 
 	headerBodyRule = "\n\n---\n\n" // blank line, opening rule, blank line
 	bodyFooterRule = "\n\n---"     // blank line, closing rule
+
+	outlineOpeningBytes = 80 // byte cap for a block opening in outline mode
+	outlineNoHeadings   = "No headings in this page. Openings of the first blocks:"
+	outlineFooterPrefix = "Start reading at a byte offset: offset="
 )
+
+// renderDocument renders the view of doc selected by opts.mode. The context is
+// not used yet; later modes need it for model calls.
+func renderDocument(ctx context.Context, doc *markdown.Doc, url string, opts fetchOptions, status CacheStatus) (string, error) {
+	switch opts.mode {
+	case modeOutline:
+		return renderOutline(doc, url, opts.budget, status)
+	default:
+		return renderContent(doc, url, opts.offset, opts.budget, status)
+	}
+}
+
+// renderOutline renders doc as a list of its headings with section byte ranges,
+// sizes and line numbers. A document without headings lists the openings of its
+// blocks instead. The result never exceeds budget bytes.
+func renderOutline(doc *markdown.Doc, url string, budget int, status CacheStatus) (string, error) {
+	header := outlineHeader(doc, url, status)
+	var lines []string
+	var starts []int
+	var note func(int) string
+	if len(doc.Sections) == 0 {
+		header += "\n\n" + outlineNoHeadings
+		for _, block := range doc.Blocks {
+			lines = append(lines, fmt.Sprintf("- [%d–%d] %s", block.Start, block.End, outlineBlockOpening(doc, block)))
+			starts = append(starts, block.Start)
+		}
+		note = func(n int) string {
+			return fmt.Sprintf("… (+%d more blocks not shown; raise max_bytes)", n)
+		}
+	} else {
+		for _, section := range doc.Sections {
+			lines = append(lines, outlineHeadingLine(section))
+			starts = append(starts, section.Start)
+		}
+		note = func(n int) string {
+			return fmt.Sprintf("… (+%d more headings not shown; raise max_bytes or list a section)", n)
+		}
+	}
+
+	footer := func(next int) string {
+		return fmt.Sprintf("%s%d.", outlineFooterPrefix, next)
+	}
+	if len(lines) == 0 {
+		out := header + "\n\n" + footer(0)
+		if len(out) > budget {
+			return "", &BudgetTooSmallError{Budget: budget, Need: len(out)}
+		}
+		return out, nil
+	}
+
+	// entryLen[k] is the byte length of the first k lines joined by newlines.
+	entryLen := make([]int, len(lines)+1)
+	for i, line := range lines {
+		entryLen[i+1] = entryLen[i] + len(line)
+		if i > 0 {
+			entryLen[i+1]++
+		}
+	}
+	// layoutLen is the size of the outline that lists the first k lines. A
+	// truncated list carries the truncation note; the footer names the byte
+	// offset of the first unlisted entry, or 0 when all are listed.
+	layoutLen := func(k int) int {
+		length := len(header) + len("\n\n") + entryLen[k]
+		if k < len(lines) {
+			length += 1 + len(note(len(lines)-k))
+		}
+		next := 0
+		if k < len(starts) {
+			next = starts[k]
+		}
+		return length + len("\n\n") + len(footer(next))
+	}
+
+	need := 0
+	best := 0
+	for k := 1; k <= len(lines); k++ {
+		length := layoutLen(k)
+		if need == 0 || length < need {
+			need = length
+		}
+		if length <= budget {
+			best = k
+		}
+	}
+	if best == 0 {
+		return "", &BudgetTooSmallError{Budget: budget, Need: need}
+	}
+
+	next := 0
+	if best < len(starts) {
+		next = starts[best]
+	}
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString("\n\n")
+	b.WriteString(strings.Join(lines[:best], "\n"))
+	if best < len(lines) {
+		b.WriteString("\n")
+		b.WriteString(note(len(lines) - best))
+	}
+	b.WriteString("\n\n")
+	b.WriteString(footer(next))
+	return b.String(), nil
+}
+
+// outlineHeader renders the lines above an outline list.
+func outlineHeader(doc *markdown.Doc, url string, status CacheStatus) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# %s\n", contentTitle(doc.Title))
+	fmt.Fprintf(&b, "URL: %s\n", url)
+	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", doc.ContentEnd(), doc.LineCount(), len(doc.Sections))
+	switch status {
+	case CacheRefetched:
+		b.WriteString("\nRe-fetched: the cached copy had expired.")
+	case CacheChanged:
+		b.WriteString("\nRe-fetched: the page changed since the previous fetch.")
+	}
+	return b.String()
+}
+
+// outlineHeadingLine renders one heading indented by its level, with its
+// section byte range, size and line number.
+func outlineHeadingLine(section markdown.Section) string {
+	h := section.Heading
+	return fmt.Sprintf("%s- %s %s [%d–%d] %s KB L%d",
+		strings.Repeat(" ", 2*(h.Level-1)),
+		strings.Repeat("#", h.Level),
+		cleanInline(h.Text),
+		section.Start, section.End, kb(section.End-section.Start), h.Line)
+}
+
+// outlineBlockOpening returns the opening of block with its whitespace
+// collapsed to single spaces and cut to outlineOpeningBytes.
+func outlineBlockOpening(doc *markdown.Doc, block markdown.Block) string {
+	return truncateBytes(strings.Join(strings.Fields(doc.Markdown[block.Start:block.End]), " "), outlineOpeningBytes)
+}
 
 // renderContent renders one page of doc as the text the model reads: a header,
 // the body between two rules, and a footer that says how to continue. The
