@@ -136,12 +136,7 @@ func outlineHeader(doc *markdown.Doc, url string, status CacheStatus) string {
 	fmt.Fprintf(&b, "# %s\n", contentTitle(doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", url)
 	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", doc.ContentEnd(), doc.LineCount(), len(doc.Sections))
-	switch status {
-	case CacheRefetched:
-		b.WriteString("\nRe-fetched: the cached copy had expired.")
-	case CacheChanged:
-		b.WriteString("\nRe-fetched: the page changed since the previous fetch.")
-	}
+	writeRefetchNote(&b, status)
 	return b.String()
 }
 
@@ -411,13 +406,19 @@ func contentHeader(doc *markdown.Doc, url string, start, end, total int, status 
 		pct = int(int64(end) * 100 / int64(total))
 	}
 	fmt.Fprintf(&b, "Bytes %d–%d of %d (%d%%)", start, end, total, pct)
+	writeRefetchNote(&b, status)
+	return b.String()
+}
+
+// writeRefetchNote appends the note that says why the page was fetched again.
+// A fresh fetch or a cache hit adds nothing.
+func writeRefetchNote(b *strings.Builder, status CacheStatus) {
 	switch status {
 	case CacheRefetched:
 		b.WriteString("\nRe-fetched: the cached copy had expired.")
 	case CacheChanged:
 		b.WriteString("\nRe-fetched: the page changed since the previous fetch.")
 	}
-	return b.String()
 }
 
 // contentTitle returns a document title for the header line: an empty title
