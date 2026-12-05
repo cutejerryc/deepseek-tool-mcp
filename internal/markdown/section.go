@@ -44,6 +44,10 @@ func (e *AmbiguousSectionError) Error() string {
 // error when no heading or more than one heading matches.
 func (d *Doc) ResolveSection(path string) (Section, error) {
 	query := splitSectionPath(path)
+	if len(query) == 0 {
+		// An empty query would otherwise match every heading.
+		return Section{}, &SectionNotFoundError{Path: path}
+	}
 	var matches []Section
 	for _, section := range d.Sections {
 		if hasPathSuffix(section.Heading.PathParts, query) {

@@ -158,7 +158,7 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 		if firstPath == "" {
 			return fmt.Sprintf("%s%d.", outlineFooterPrefix, next)
 		}
-		return fmt.Sprintf("Read a section: section=%q, or start from a byte offset: offset=%d.", firstPath, next)
+		return fmt.Sprintf("Read a section: section=\"%s\", or start from a byte offset: offset=%d.", firstPath, next)
 	}
 	if len(lines) == 0 {
 		out := header + "\n\n" + footer(0)
@@ -597,7 +597,7 @@ func contentFooter(v view, page markdown.Page) string {
 		lines = append(lines, splitNote)
 	}
 	if v.scope() == "section" {
-		lines = append(lines, fmt.Sprintf("Next: offset=%d section=%q.", page.Next, v.section))
+		lines = append(lines, fmt.Sprintf("Next: offset=%d section=\"%s\".", page.Next, v.section))
 	} else {
 		lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
 	}
