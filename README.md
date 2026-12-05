@@ -57,22 +57,39 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 
 ### `deepseek_fetch`
 
-调用 `POST https://api.deepseek.com/v1/tools/fetch`，把单个网页抓成 Markdown。
+调用 `POST https://api.deepseek.com/v1/tools/fetch`，把单个网页抓成 Markdown；长页面按字节预算分页返回。
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `url` | string | 是 | http(s) 绝对 URL，≤8192 字符，不允许携带账号密码 |
-| `max_chars` | integer | 否 | 返回 Markdown 的最大字符数，1000–200000，默认 60000 |
+| `offset` | integer | 否 | 续读的字节偏移，取自上一页结尾的 `Next: offset=`，默认 0 |
+| `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
+| `max_chars` | integer | 否 | 旧版预算参数，数值按字节处理（1000–200000）；只用于调小预算 |
+
+首次调用：
+
+```json
+{
+  "name": "deepseek_fetch",
+  "arguments": {
+    "url": "https://api-docs.deepseek.com/zh-cn/guides/search"
+  }
+}
+```
+
+如果结果结尾是 `Next: offset=18000.`，带上该 offset 续读下一页（走缓存，不会重新抓取）：
 
 ```json
 {
   "name": "deepseek_fetch",
   "arguments": {
     "url": "https://api-docs.deepseek.com/zh-cn/guides/search",
-    "max_chars": 20000
+    "offset": 18000
   }
 }
 ```
+
+每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`，结尾为 `Next: offset=N.` 或 `End of document.`。
 
 ## 快速开始
 
@@ -97,7 +114,7 @@ macOS / Linux：
 
 ```bash
 go test ./...
-go build -trimpath -ldflags "-s -w -X main.version=0.1.0" -o bin/deepseek-search-mcp .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage1" -o bin/deepseek-search-mcp .
 install -m 0755 bin/deepseek-search-mcp ~/.local/bin/
 ```
 
@@ -161,13 +178,18 @@ export DEEPSEEK_API_KEY="sk-..."
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | API 源站，可指向代理网关 |
 | `DEEPSEEK_TIMEOUT_SECONDS` | `120` | 单次 HTTP 尝试超时 |
 | `DEEPSEEK_MAX_ATTEMPTS` | `3` | 总尝试次数（429/5xx/网络错误重试，遵守 `Retry-After`） |
+| `DEEPSEEK_MAX_OUTPUT_BYTES` | `18000` | 单次工具输出的字节预算；配置范围 4000–45000 |
+| `DEEPSEEK_FETCH_DEADLINE_SECONDS` | `150` | `deepseek_fetch` 单次调用总时限（秒），包含重试 |
+| `DEEPSEEK_CACHE_TTL_SECONDS` | `1800` | 抓取文档缓存有效期（秒）；过期后按需重新抓取 |
 
 ## 内容预算与限制
 
-- 搜索：每条结果正文最多 20000 字符，所有结果正文合计最多 120000 字符；超出会截断并标注。
-- 抓取：默认 60000 字符，超出会标注 `truncated from N`。
-- `query` 1–128 Unicode 字符，不能全为空白。
-- `count` 1–50。
+- 所有工具输出按 UTF-8 字节计量，单次调用默认预算 18,000 字节，由 `DEEPSEEK_MAX_OUTPUT_BYTES` 配置（范围 4,000–45,000）。
+- 单次调用可用 `max_bytes` 把预算调小（至少 2,000），不能调大；`max_chars` 为兼容旧客户端保留，数值按字节读取。
+- 长页面按块对齐分页，不会拆开 UTF-8 字符；非末页以 `Next: offset=N.` 结尾，带该 offset 再次调用 `deepseek_fetch` 即可续读。
+- 续读由内存缓存提供，不会再次请求 Fetch API，也不重复计费；缓存默认保留 30 分钟（`DEEPSEEK_CACHE_TTL_SECONDS`），超过 30 分钟后续读会重新抓取，并在页面头部标注 `Re-fetched`。
+- `deepseek_fetch` 单次调用总时限默认 150 秒（`DEEPSEEK_FETCH_DEADLINE_SECONDS`），包含重试。
+- 搜索：`query` 1–128 Unicode 字符，不能全为空白；`count` 1–50；每条结果的正文共享剩余预算并标注截断。
 - `url` ≤8192 字符，仅 http/https，不能带用户名密码。
 - 响应体上限 32 MiB；单次 HTTP 尝试超时默认 120s。
 - 401/400 等客户端错误不重试；429/500/502/503/504 与网络错误最多重试 3 次。
@@ -210,6 +232,8 @@ go vet ./...
 | `HTTP 429` | 已自动按 `Retry-After` 重试；仍失败则降低调用频率 |
 | 请求超时 | 调大 `DEEPSEEK_TIMEOUT_SECONDS`，并确认客户端 `timeoutMs` 足够大 |
 | 搜索结果为空 | 去掉 `site:` / `after:` 等过滤条件，或换更宽泛的查询 |
+| 输出以 `Next: offset=` 结尾 | 页面未结束：把 offset 作为参数再次调用 `deepseek_fetch`；续读走缓存，不会重复计费 |
+| `HTTP 403` / `HTTP 404`（Fetch） | DeepSeek 无法获取该 URL；改用本地 Playwright / 浏览器抓取 |
 | Settings → MCP 显示失败 | 查看错误详情；直接在终端运行可执行文件复现 stderr |
 | 修改配置不生效 | 同名用户级 server 会覆盖工作区级；确认编辑的是 `~/.zcode/cli/config.json` |
 
@@ -217,7 +241,7 @@ go vet ./...
 
 - API Key 只应存在于环境变量或本地密钥管理中，不要提交到仓库。
 - 本服务只读外部网页，不修改本地文件；工具已标注 `ReadOnlyHint: true`。
-- 抓取结果属于不可信外部内容，使用方应自行做提示注入与内容安全防护。
+- 抓取结果包含完整页面正文，属于不可信外部内容，使用方应自行做提示注入与内容安全防护。
 
 ## 参考
 
