@@ -68,7 +68,7 @@ func TestParseFetchOptions(t *testing.T) {
 		{"outline", FetchInput{Mode: "outline"}, modeOutline, 18000, 0, "", ""},
 		{"outline case and spaces", FetchInput{Mode: "  Outline "}, modeOutline, 18000, 0, "", ""},
 		{"section", FetchInput{Section: " API > Quick start "}, modeContent, 18000, 0, " API > Quick start ", ""},
-		{"bogus mode", FetchInput{Mode: "bogus"}, 0, 0, 0, "", "mode must be one of content, outline"},
+		{"bogus mode", FetchInput{Mode: "bogus"}, 0, 0, 0, "", "mode must be one of content, outline, passages"},
 		{"negative offset", FetchInput{Offset: intPtr(-1)}, 0, 0, 0, "", "offset must be 0 or greater"},
 		{"max_chars below minimum", FetchInput{MaxChars: intPtr(999)}, 0, 0, 0, "", "max_chars must be between 1000 and 200000"},
 	}
@@ -95,6 +95,51 @@ func TestParseFetchOptions(t *testing.T) {
 			}
 			if opts.section != tt.wantSection {
 				t.Errorf("section = %q, want %q", opts.section, tt.wantSection)
+			}
+		})
+	}
+}
+
+func TestParseFetchOptionsQuestion(t *testing.T) {
+	tests := []struct {
+		name         string
+		in           FetchInput
+		wantMode     fetchMode
+		wantQuestion string
+		wantTopK     int
+		wantErr      string
+	}{
+		{"question selects passages", FetchInput{Question: "x"}, modePassages, "x", 3, ""},
+		{"question is trimmed", FetchInput{Question: "  x  "}, modePassages, "x", 3, ""},
+		{"topk", FetchInput{Question: "x", TopK: intPtr(5)}, modePassages, "x", 5, ""},
+		{"topk alone is ignored", FetchInput{TopK: intPtr(5)}, modeContent, "", 3, ""},
+		{"blank question selects content", FetchInput{Question: "   "}, modeContent, "", 3, ""},
+		{"content with question", FetchInput{Mode: "content", Question: "x"}, 0, "", 0, "drop question or use mode=passages"},
+		{"outline with question", FetchInput{Mode: "outline", Question: "x"}, 0, "", 0, "drop question or use mode=passages"},
+		{"passages without question", FetchInput{Mode: "passages"}, 0, "", 0, "mode=passages requires question"},
+		{"topk below range", FetchInput{Mode: "passages", Question: "x", TopK: intPtr(0)}, 0, "", 0, "topk must be between 1 and 5"},
+		{"topk above range", FetchInput{Mode: "passages", Question: "x", TopK: intPtr(6)}, 0, "", 0, "topk must be between 1 and 5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts, err := parseFetchOptions(tt.in, DefaultConfig())
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("parseFetchOptions error = %v, want one containing %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseFetchOptions: %v", err)
+			}
+			if opts.mode != tt.wantMode {
+				t.Errorf("mode = %v, want %v", opts.mode, tt.wantMode)
+			}
+			if opts.question != tt.wantQuestion {
+				t.Errorf("question = %q, want %q", opts.question, tt.wantQuestion)
+			}
+			if opts.topk != tt.wantTopK {
+				t.Errorf("topk = %d, want %d", opts.topk, tt.wantTopK)
 			}
 		})
 	}

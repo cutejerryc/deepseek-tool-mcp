@@ -65,7 +65,7 @@ func TestPrepareSearchItems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			items := prepareSearchItems(results, tt.mode)
+			items := prepareSearchItems(results, tt.mode, "")
 			if len(items) != len(tt.want) {
 				t.Fatalf("prepareSearchItems returned %d items, want %d", len(items), len(tt.want))
 			}
@@ -88,17 +88,74 @@ func TestPrepareSearchItemsKeepsParagraphs(t *testing.T) {
 		Content: "\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n",
 	}}
 
-	summary := prepareSearchItems(results, showSummary)
+	summary := prepareSearchItems(results, showSummary, "")
 	if want := "first line\nsecond line"; summary[0].Text != want {
 		t.Errorf("summary text = %q, want %q", summary[0].Text, want)
 	}
 
-	excerpt := prepareSearchItems(results, showExcerpt)
+	excerpt := prepareSearchItems(results, showExcerpt, "")
 	if excerpt[0].Label != "Excerpt" {
 		t.Errorf("excerpt label = %q, want %q", excerpt[0].Label, "Excerpt")
 	}
 	if want := "First paragraph.\n\nSecond paragraph."; excerpt[0].Text != want {
 		t.Errorf("excerpt text = %q, want %q", excerpt[0].Text, want)
+	}
+}
+
+func TestPrepareSearchItemsPassage(t *testing.T) {
+	results := []deepseek.SearchResult{{
+		Title:   "A",
+		Snippet: "snip",
+		Summary: "sum",
+		Content: "intro\n\nthe install step is here\n",
+	}}
+
+	ps := prepareSearchItems(results, showPassage, "install")
+	if ps[0].Label != "Passage" {
+		t.Errorf("label = %q, want %q", ps[0].Label, "Passage")
+	}
+	if want := "the install step is here"; ps[0].Text != want {
+		t.Errorf("text = %q, want %q", ps[0].Text, want)
+	}
+	if want := "   Snippet: snip\n"; ps[0].Before != want {
+		t.Errorf("Before = %q, want %q", ps[0].Before, want)
+	}
+
+	// No lexical hit falls back to the body opening.
+	excerpt := prepareSearchItems(results, showPassage, "zzz")
+	if excerpt[0].Label != "Excerpt" {
+		t.Errorf("no-match label = %q, want %q", excerpt[0].Label, "Excerpt")
+	}
+	if want := "intro\n\nthe install step is here"; excerpt[0].Text != want {
+		t.Errorf("no-match text = %q, want %q", excerpt[0].Text, want)
+	}
+
+	// An empty body falls back to the summary.
+	empty := []deepseek.SearchResult{{Title: "B", Snippet: "snip", Summary: "sum"}}
+	fallback := prepareSearchItems(empty, showPassage, "install")
+	if fallback[0].Label != "Summary" || fallback[0].Text != "sum" {
+		t.Errorf("empty body = (label %q, text %q), want (Summary, sum)", fallback[0].Label, fallback[0].Text)
+	}
+}
+
+func TestPrepareSearchItemsPassageSnippetCap(t *testing.T) {
+	results := []deepseek.SearchResult{{
+		Title:   "A",
+		Snippet: strings.Repeat("截", 300),
+		Content: "body\n",
+	}}
+
+	items := prepareSearchItems(results, showPassage, "none")
+	before := items[0].Before
+	const lead = "   Snippet: "
+	if !strings.HasPrefix(before, lead) || !strings.HasSuffix(before, "\n") {
+		t.Fatalf("Before = %q, want a single Snippet line", before)
+	}
+	if got, max := len(before), len(lead)+snippetMaxBytes+1; got > max {
+		t.Errorf("Before is %d bytes, want at most %d", got, max)
+	}
+	if !utf8.ValidString(before) {
+		t.Errorf("Before is not valid UTF-8: %q", before)
 	}
 }
 

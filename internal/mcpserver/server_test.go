@@ -44,6 +44,7 @@ func TestValidateURL(t *testing.T) {
 // can prove continuation pages are served from the cache.
 type fakeAPI struct {
 	fetchCalls atomic.Int32
+	lastSearch atomic.Value // deepseek.SearchRequest
 }
 
 // newFakeAPI starts a fake DeepSeek API and closes it when the test ends.
@@ -55,6 +56,7 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 		case deepseek.SearchPath:
 			var body deepseek.SearchRequest
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			api.lastSearch.Store(body)
 			if body.Query == "boom" {
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = io.WriteString(w, `{"error":{"message":"bad query"}}`)
@@ -161,6 +163,9 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		names := map[string]bool{}
 		for _, tool := range tools.Tools {
 			names[tool.Name] = true
+			if len(tool.Description) >= 1200 {
+				t.Errorf("tool %s description is %d characters, want under 1200", tool.Name, len(tool.Description))
+			}
 		}
 		if !names[searchToolName] || !names[fetchToolName] {
 			t.Errorf("tools = %v, want %s and %s", names, searchToolName, fetchToolName)
@@ -211,6 +216,26 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 		}
 		if strings.Contains(text, "Summary: summary text") {
 			t.Errorf("need_content should replace the summary:\n%s", text)
+		}
+	})
+
+	t.Run("question shows snippet and passage", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, searchToolName, map[string]any{"query": "deepseek", "question": "what is it"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		req, ok := api.lastSearch.Load().(deepseek.SearchRequest)
+		if !ok || !req.NeedContent {
+			t.Errorf("search request need_content = %v, want true", req.NeedContent)
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"Snippet: short", "Excerpt: page body text"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("search text missing %q:\n%s", want, text)
+			}
 		}
 	})
 
@@ -343,6 +368,22 @@ func TestMCPFetch(t *testing.T) {
 		}
 		if text := toolText(t, res); !strings.Contains(text, "## Steps") {
 			t.Errorf("outline text missing a heading:\n%s", text)
+		}
+	})
+
+	t.Run("question passages", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "question": "api"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		for _, want := range []string{`Passages for "api"`, "api text"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("fetch text missing %q:\n%s", want, text)
+			}
 		}
 	})
 

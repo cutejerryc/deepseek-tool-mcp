@@ -56,8 +56,16 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 			t.Errorf("first page missing %q:\n%s", want, first)
 		}
 	}
-	if !strings.HasSuffix(first, "Next: offset=315.") {
-		t.Errorf("first page does not end with the next offset:\n%s", first)
+	m := regexp.MustCompile(`Next: offset=(\d+)\. Jump to a section: section="One"\. Specific fact: question="…"\.$`).FindStringSubmatch(first)
+	if m == nil {
+		t.Fatalf("first page does not end with the continuation hints:\n%s", first)
+	}
+	header := bytesLineRE.FindStringSubmatch(first)
+	if header == nil {
+		t.Fatalf("first page has no Bytes line:\n%s", first)
+	}
+	if got, want := mustAtoi(t, m[1]), mustAtoi(t, header[2]); got != want {
+		t.Errorf("first page Next offset = %d, want the header end %d", got, want)
 	}
 	if len(first) > 600 {
 		t.Errorf("first page is %d bytes, over the 600-byte budget", len(first))
@@ -277,7 +285,7 @@ func TestRenderContentWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 
 var (
 	bytesLineRE = regexp.MustCompile(`Bytes (\d+)–(\d+) of (\d+) \(\d+%\)`)
-	nextLineRE  = regexp.MustCompile(`Next: offset=(\d+)\.$`)
+	nextLineRE  = regexp.MustCompile(`Next: offset=(\d+)`)
 )
 
 func TestRenderContentCapsTitleLine(t *testing.T) {
@@ -387,13 +395,13 @@ func textBetweenRules(t *testing.T, text string) string {
 	return strings.Trim(rest[:j], "\n")
 }
 
-// nextOffsetFromPage parses the Next offset at the end of a page.
+// nextOffsetFromPage parses the last Next offset in a page.
 func nextOffsetFromPage(text string) (int, bool) {
-	m := nextLineRE.FindStringSubmatch(text)
-	if m == nil {
+	matches := nextLineRE.FindAllStringSubmatch(text, -1)
+	if len(matches) == 0 {
 		return 0, false
 	}
-	n, err := strconv.Atoi(m[1])
+	n, err := strconv.Atoi(matches[len(matches)-1][1])
 	if err != nil {
 		return 0, false
 	}
@@ -426,7 +434,7 @@ func TestRenderOutline(t *testing.T) {
 			t.Errorf("rendered outline missing %q:\n%s", want, text)
 		}
 	}
-	if !strings.HasSuffix(text, `Read a section: section="A", or start from a byte offset: offset=0.`) {
+	if !strings.HasSuffix(text, `Read a section: section="A", or ask a question: question="…", or start from a byte offset: offset=0.`) {
 		t.Errorf("rendered outline does not end with the section and offset line:\n%s", text)
 	}
 }
@@ -455,7 +463,7 @@ func TestRenderOutlineSection(t *testing.T) {
 	if strings.Contains(text, "Guide > Quick start") {
 		t.Errorf("section outline lists a heading outside the section:\n%s", text)
 	}
-	if !strings.HasSuffix(text, `Read a section: section="API", or start from a byte offset: offset=0.`) {
+	if !strings.HasSuffix(text, `Read a section: section="API", or ask a question: question="…", or start from a byte offset: offset=0.`) {
 		t.Errorf("section outline does not end with the section and offset line:\n%s", text)
 	}
 }
@@ -485,8 +493,12 @@ func TestRenderOutlineTruncatesKeepingFooter(t *testing.T) {
 	if want := fmt.Sprintf("… (+%d more headings not shown; raise max_bytes or list a section)", more); !strings.Contains(text, want) {
 		t.Errorf("rendered outline missing the full truncation note %q:\n%s", want, text)
 	}
-	if want := fmt.Sprintf(`Read a section: section="H1", or start from a byte offset: offset=%d.`, 7*(10-more)); !strings.HasSuffix(text, want) {
-		t.Errorf("rendered outline does not end with %q:\n%s", want, text)
+	tail := regexp.MustCompile(`Read a section: section="H1", or ask a question: question="…", or start from a byte offset: offset=(\d+)\.$`).FindStringSubmatch(text)
+	if tail == nil {
+		t.Fatalf("rendered outline does not end with the section and offset line:\n%s", text)
+	}
+	if got, want := mustAtoi(t, tail[1]), 7*(10-more); got != want {
+		t.Errorf("rendered outline Next offset = %d, want %d:\n%s", got, want, text)
 	}
 }
 
@@ -546,7 +558,7 @@ func TestRenderOutlineTruncatesBlocks(t *testing.T) {
 		t.Fatalf("truncation note says %d more blocks, want at most %d", more, len(blocks))
 	}
 	firstUnlisted := blocks[len(blocks)-more].Start
-	if want := fmt.Sprintf("Start reading at a byte offset: offset=%d.", firstUnlisted); !strings.HasSuffix(text, want) {
+	if want := fmt.Sprintf(`Ask a question: question="…", or start from a byte offset: offset=%d.`, firstUnlisted); !strings.HasSuffix(text, want) {
 		t.Errorf("rendered outline does not end with %q:\n%s", want, text)
 	}
 }
@@ -582,6 +594,7 @@ func TestRenderOutlineWithoutHeadings(t *testing.T) {
 		"No headings in this page.",
 		"[0–9] para one",
 		"[10–19] para two",
+		`Ask a question: question="…", or start from a byte offset: offset=0.`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered outline missing %q:\n%s", want, text)

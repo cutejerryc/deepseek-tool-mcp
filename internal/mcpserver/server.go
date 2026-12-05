@@ -38,6 +38,7 @@ type SearchInput struct {
 	OriQuestion  *string `json:"ori_question,omitempty" jsonschema:"The user's original question (1-128 characters) to help the search engine infer intent. Optional."`
 	Localization *string `json:"localization,omitempty" jsonschema:"Optional IP address used to localize results. Usually omit."`
 	NeedContent  *bool   `json:"need_content,omitempty" jsonschema:"Include page body text for each result (default false). Increases latency and token usage; prefer deepseek_fetch on selected URLs."`
+	Question     *string `json:"question,omitempty" jsonschema:"Focus results on this question: fetches page text (same price) and shows the engine snippet plus the passage that best matches, instead of the summary."`
 	MaxBytes     *int    `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 }
 
@@ -62,7 +63,8 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 		Title: "DeepSeek Web Search (supplementary)",
 		Description: "SUPPLEMENTARY web search backed by DeepSeek's global index. Use ONLY when local Playwright/browser automation or crawlers cannot retrieve the content " +
 			"(anti-bot challenges, geo/IP restrictions, proxy-only access, or a global index is required). Returns ranked results with title, URL, summary, site, " +
-			"publish date, authority and optional page text. Supports site:, -site:, \"exact phrase\", -term, lang:, after: and before: operators.",
+			"publish date, authority and optional page text. question=\"<text>\" focuses results: it fetches page text (same price) and shows the engine snippet plus " +
+			"the passage that best matches, instead of the summary. Supports site:, -site:, \"exact phrase\", -term, lang:, after: and before: operators.",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek Web Search (supplementary)",
 			ReadOnlyHint:   true,
@@ -78,8 +80,9 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 			"(anti-bot blocks, geo/IP restrictions, proxy-only access). Run deepseek_search first and fetch only the most promising URLs. " +
 			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
 			"that offset to continue from the cached copy (no extra fetch cost). mode=outline lists the page's headings with byte ranges and " +
-			"sizes instead of page text; section=\"<heading or path>\" reads only that section. max_bytes can only lower the configured budget (default 18000, " +
-			"minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
+			"sizes instead of page text; mode=passages (or question without mode) returns the passages that best match question=\"<text>\" " +
+			"(topk 1-5, default 3); outline and passages ignore offset. section=\"<heading or path>\" reads only that section. max_bytes can only " +
+			"lower the configured budget (default 18000, minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek URL Fetch (supplementary)",
 			ReadOnlyHint:   true,
@@ -126,6 +129,13 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 		}
 
 		needContent := in.NeedContent != nil && *in.NeedContent
+		question := ""
+		if in.Question != nil {
+			question = strings.TrimSpace(*in.Question)
+		}
+		if question != "" {
+			needContent = true
+		}
 
 		budget, err := resolveBudget(cfg.MaxOutputBytes, in.MaxBytes, nil)
 		if err != nil {
@@ -148,10 +158,13 @@ func makeSearchHandler(client *deepseek.Client, cfg Config, logger *log.Logger) 
 		}
 
 		mode := showSummary
-		if needContent {
+		switch {
+		case question != "":
+			mode = showPassage
+		case needContent:
 			mode = showExcerpt
 		}
-		items := prepareSearchItems(resp.Results, mode)
+		items := prepareSearchItems(resp.Results, mode, question)
 		logger.Printf("tool=%s ok results=%d elapsed=%s", searchToolName, len(items), time.Since(start).Round(time.Millisecond))
 
 		return &mcp.CallToolResult{

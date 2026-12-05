@@ -23,7 +23,6 @@ const (
 
 	outlineOpeningBytes = 80 // byte cap for a block opening in outline mode
 	outlineNoHeadings   = "No headings in this page. Openings of the first blocks:"
-	outlineFooterPrefix = "Start reading at a byte offset: offset="
 )
 
 // view is the part of a document one call reads: the whole document when
@@ -114,6 +113,8 @@ func renderDocument(ctx context.Context, doc *markdown.Doc, url string, opts fet
 	switch opts.mode {
 	case modeOutline:
 		return renderOutline(v, url, opts.budget, status)
+	case modePassages:
+		return renderPassages(v, url, opts.question, opts.topk, opts.budget, status)
 	default:
 		return renderContent(v, url, opts.offset, opts.budget, status)
 	}
@@ -153,12 +154,12 @@ func renderOutline(v view, url string, budget int, status CacheStatus) (string, 
 	}
 
 	// The footer offers a section jump when the list has a heading; otherwise
-	// it only offers a byte offset.
+	// it only offers a question and a byte offset.
 	footer := func(next int) string {
 		if firstPath == "" {
-			return fmt.Sprintf("%s%d.", outlineFooterPrefix, next)
+			return fmt.Sprintf("Ask a question: question=\"…\", or start from a byte offset: offset=%d.", next)
 		}
-		return fmt.Sprintf("Read a section: section=\"%s\", or start from a byte offset: offset=%d.", firstPath, next)
+		return fmt.Sprintf("Read a section: section=\"%s\", or ask a question: question=\"…\", or start from a byte offset: offset=%d.", firstPath, next)
 	}
 	if len(lines) == 0 {
 		out := header + "\n\n" + footer(0)
@@ -304,11 +305,11 @@ func renderContent(v view, url string, offset, budget int, status CacheStatus) (
 	}
 	minNeed := 0
 	if minOK {
-		minNeed = contentOverhead(v, url, minPage, total, status) + minBodyLen
+		minNeed = contentOverhead(v, url, minPage, total, status, firstPage) + minBodyLen
 	} else {
 		// The offset is not on a character boundary: no page starts there.
 		empty := markdown.Page{Start: offset, End: offset, Next: v.to, Total: total}
-		minNeed = contentOverhead(v, url, empty, total, status) + 1
+		minNeed = contentOverhead(v, url, empty, total, status, firstPage) + 1
 	}
 	// A first page may be cheaper without the footer than any paged one.
 	if wholeNeed >= 0 && wholeNeed < minNeed {
@@ -319,7 +320,7 @@ func renderContent(v view, url string, offset, budget int, status CacheStatus) (
 	slot := minBodyBytes(total)
 
 	layout := func(page markdown.Page, line string) (out string, avail, bodyLen int) {
-		out, overhead, bodyLen := buildPage(v, url, total, budget, status, line, page)
+		out, overhead, bodyLen := buildPage(v, url, total, budget, status, line, page, firstPage)
 		return out, budget - overhead, bodyLen
 	}
 
@@ -514,9 +515,9 @@ func minBodyBytes(total int) int {
 // buildPage renders page with its header, footer and, when it fits, outline.
 // It returns the text, the size of everything outside the body and the body
 // length.
-func buildPage(v view, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page) (out string, overhead, bodyLen int) {
+func buildPage(v view, url string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page, firstPage bool) (out string, overhead, bodyLen int) {
 	header := contentHeader(v, url, page.Start, page.End, total, status)
-	footer := contentFooter(v, page)
+	footer := contentFooter(v, page, firstPage)
 	outline := ""
 	if outlineLine != "" &&
 		len(header)+1+len(outlineLine)+len(headerBodyRule)+1+len(bodyFooterRule)+len(footer) <= budget {
@@ -542,9 +543,9 @@ func buildPage(v view, url string, total, budget int, status CacheStatus, outlin
 
 // contentOverhead returns the byte size of a page's header, rules and footer,
 // without the body and without the optional outline.
-func contentOverhead(v view, url string, page markdown.Page, total int, status CacheStatus) int {
+func contentOverhead(v view, url string, page markdown.Page, total int, status CacheStatus, firstPage bool) int {
 	return len(contentHeader(v, url, page.Start, page.End, total, status)) +
-		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(v, page))
+		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(v, page, firstPage))
 }
 
 // contentHeader renders the lines above the page body, without the outline.
@@ -584,8 +585,10 @@ func contentTitle(title string) string {
 }
 
 // contentFooter renders the blank line and the lines after the page body. A
-// page cut inside a block notes the cut only when a next page exists.
-func contentFooter(v view, page markdown.Page) string {
+// page cut inside a block notes the cut only when a next page exists. The
+// first page of a whole document also points at its first section and at
+// question mode when the view has a heading.
+func contentFooter(v view, page markdown.Page, firstPage bool) string {
 	if page.Next == -1 {
 		if v.scope() == "section" {
 			return "\n\nEnd of section."
@@ -598,10 +601,27 @@ func contentFooter(v view, page markdown.Page) string {
 	}
 	if v.scope() == "section" {
 		lines = append(lines, fmt.Sprintf("Next: offset=%d section=\"%s\".", page.Next, v.section))
-	} else {
-		lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
+		return "\n\n" + strings.Join(lines, "\n")
 	}
+	next := fmt.Sprintf("Next: offset=%d.", page.Next)
+	if firstPage {
+		if path := v.firstHeadingPath(); path != "" {
+			next += fmt.Sprintf(" Jump to a section: section=\"%s\".", path)
+			next += ` Specific fact: question="…".`
+		}
+	}
+	lines = append(lines, next)
 	return "\n\n" + strings.Join(lines, "\n")
+}
+
+// firstHeadingPath returns the path of the first heading inside the view, or
+// "" when the view has no heading.
+func (v view) firstHeadingPath() string {
+	sections := v.sections()
+	if len(sections) == 0 {
+		return ""
+	}
+	return sections[0].Heading.Path
 }
 
 // compactOutline returns the first page's outline line: the level 1 and 2

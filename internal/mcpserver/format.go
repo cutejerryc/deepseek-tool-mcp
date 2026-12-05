@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/cutejerryc/deepseek-tool-mcp/internal/deepseek"
+	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
 
 // searchTextMode selects the variable text rendered for each search result.
@@ -15,6 +16,7 @@ type searchTextMode int
 const (
 	showSummary searchTextMode = iota // Summary, falling back to Snippet when empty
 	showExcerpt                       // body opening, replacing Summary
+	showPassage                       // passage matching the question, with the Snippet above it
 )
 
 // searchItem is one result in a formatted search response.
@@ -24,12 +26,14 @@ type searchItem struct {
 	Site, Date  *string
 	Authority   int
 	Score       float64
-	Label, Text string // Label is "Summary", "Snippet" or "Excerpt"; Text is the single variable text
+	Before      string // fixed line printed above Text; "" when unused
+	Label, Text string // Label is "Summary", "Snippet", "Excerpt" or "Passage"; Text is the single variable text
 }
 
 // prepareSearchItems converts API results into the items formatSearchResult
-// renders. Each item carries at most one variable text segment.
-func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode) []searchItem {
+// renders. Each item carries at most one variable text segment. question
+// focuses showPassage items on the passage that matches it best.
+func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode, question string) []searchItem {
 	items := make([]searchItem, len(results))
 	for i, r := range results {
 		item := searchItem{
@@ -41,20 +45,44 @@ func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode) []
 			Authority: r.Authority,
 			Score:     r.RerankScore,
 		}
-		label, text := "Summary", r.Summary
-		if mode == showExcerpt {
-			label, text = "Excerpt", r.Content
+		var label, text string
+		switch mode {
+		case showExcerpt:
+			label, text = "Excerpt", cleanBlock(r.Content)
+		case showPassage:
+			label, text, item.Before = preparePassageItem(r, question)
+		default:
+			label, text = "Summary", cleanBlock(r.Summary)
 		}
-		item.Label, item.Text = label, cleanBlock(text)
-		if item.Text == "" {
-			item.Label, item.Text = "Snippet", cleanBlock(r.Snippet)
+		if text == "" {
+			label, text = "Snippet", cleanBlock(r.Snippet)
 		}
-		if item.Text == "" {
-			item.Label = ""
+		if text == "" {
+			label = ""
 		}
+		item.Label, item.Text = label, text
 		items[i] = item
 	}
 	return items
+}
+
+// preparePassageItem picks the part of one search result to show when the
+// caller focuses on a question: the Snippet line, then the best-matching
+// passage as "Passage" or, when nothing matches lexically, the body opening as
+// "Excerpt".
+func preparePassageItem(r deepseek.SearchResult, question string) (label, text, before string) {
+	if snippet := cleanInline(r.Snippet); snippet != "" {
+		before = "   Snippet: " + truncateBytes(snippet, snippetMaxBytes) + "\n"
+	}
+	body := cleanBlock(r.Content)
+	if body == "" {
+		return "Summary", cleanBlock(r.Summary), before
+	}
+	doc := markdown.Parse(r.Title, body)
+	if passages := doc.RankPassages(0, doc.ContentEnd(), question, 1); len(passages) > 0 {
+		return "Passage", body[passages[0].Start:passages[0].End], before
+	}
+	return "Excerpt", body, before
 }
 
 // sharedLimit returns the per-result text limit that fits budget, or
@@ -256,6 +284,9 @@ func searchItemFixed(item searchItem) string {
 	fmt.Fprintf(&b, "   %s\n", strings.Join(meta, " | "))
 
 	if item.Text != "" {
+		if item.Before != "" {
+			b.WriteString(item.Before)
+		}
 		fmt.Fprintf(&b, "   %s: ", item.Label)
 	} else {
 		b.WriteString("\n")
