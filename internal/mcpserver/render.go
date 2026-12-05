@@ -115,6 +115,8 @@ func renderDocument(ctx context.Context, doc *markdown.Doc, url string, opts fet
 		return renderOutline(v, url, opts.budget, status)
 	case modePassages:
 		return renderPassages(v, url, opts.question, opts.topk, opts.budget, status)
+	case modeSummary:
+		return renderSummary(ctx, v, url, opts.question, opts.budget, status, nil)
 	default:
 		return renderContent(v, url, opts.offset, opts.budget, status)
 	}
@@ -607,8 +609,9 @@ func contentFooter(v view, page markdown.Page, firstPage bool) string {
 	if firstPage {
 		if path := v.firstHeadingPath(); path != "" {
 			next += fmt.Sprintf(" Jump to a section: section=\"%s\".", path)
-			next += ` Specific fact: question="…".`
 		}
+		next += ` Specific fact: question="…".`
+		next += ` Digest: mode=summary.`
 	}
 	lines = append(lines, next)
 	return "\n\n" + strings.Join(lines, "\n")

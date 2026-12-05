@@ -68,7 +68,7 @@ func TestParseFetchOptions(t *testing.T) {
 		{"outline", FetchInput{Mode: "outline"}, modeOutline, 18000, 0, "", ""},
 		{"outline case and spaces", FetchInput{Mode: "  Outline "}, modeOutline, 18000, 0, "", ""},
 		{"section", FetchInput{Section: " API > Quick start "}, modeContent, 18000, 0, " API > Quick start ", ""},
-		{"bogus mode", FetchInput{Mode: "bogus"}, 0, 0, 0, "", "mode must be one of content, outline, passages"},
+		{"bogus mode", FetchInput{Mode: "bogus"}, 0, 0, 0, "", "mode must be one of content, outline, passages, summary"},
 		{"negative offset", FetchInput{Offset: intPtr(-1)}, 0, 0, 0, "", "offset must be 0 or greater"},
 		{"max_chars below minimum", FetchInput{MaxChars: intPtr(999)}, 0, 0, 0, "", "max_chars must be between 1000 and 200000"},
 	}
@@ -114,9 +114,12 @@ func TestParseFetchOptionsQuestion(t *testing.T) {
 		{"topk", FetchInput{Question: "x", TopK: intPtr(5)}, modePassages, "x", 5, ""},
 		{"topk alone is ignored", FetchInput{TopK: intPtr(5)}, modeContent, "", 3, ""},
 		{"blank question selects content", FetchInput{Question: "   "}, modeContent, "", 3, ""},
-		{"content with question", FetchInput{Mode: "content", Question: "x"}, 0, "", 0, "drop question or use mode=passages"},
-		{"outline with question", FetchInput{Mode: "outline", Question: "x"}, 0, "", 0, "drop question or use mode=passages"},
+		{"content with question", FetchInput{Mode: "content", Question: "x"}, 0, "", 0, "drop question or use one of those modes"},
+		{"outline with question", FetchInput{Mode: "outline", Question: "x"}, 0, "", 0, "drop question or use one of those modes"},
 		{"passages without question", FetchInput{Mode: "passages"}, 0, "", 0, "mode=passages requires question"},
+		{"summary", FetchInput{Mode: "summary"}, modeSummary, "", 3, ""},
+		{"summary with question", FetchInput{Mode: "summary", Question: "x"}, modeSummary, "x", 3, ""},
+		{"summary ignores topk", FetchInput{Mode: "summary", TopK: intPtr(9)}, modeSummary, "", 3, ""},
 		{"topk below range", FetchInput{Mode: "passages", Question: "x", TopK: intPtr(0)}, 0, "", 0, "topk must be between 1 and 5"},
 		{"topk above range", FetchInput{Mode: "passages", Question: "x", TopK: intPtr(6)}, 0, "", 0, "topk must be between 1 and 5"},
 	}

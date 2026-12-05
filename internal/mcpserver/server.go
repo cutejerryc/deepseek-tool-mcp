@@ -81,8 +81,10 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 			"Output is byte-budgeted: a long page returns one block-aligned page ending with \"Next: offset=N\"; call deepseek_fetch again with " +
 			"that offset to continue from the cached copy (no extra fetch cost). mode=outline lists the page's headings with byte ranges and " +
 			"sizes instead of page text; mode=passages (or question without mode) returns the passages that best match question=\"<text>\" " +
-			"(topk 1-5, default 3); outline and passages ignore offset. section=\"<heading or path>\" reads only that section. max_bytes can only " +
-			"lower the configured budget (default 18000, minimum 2000). max_chars is the legacy unit of max_bytes: its number is read as bytes (1000-200000).",
+			"(topk 1-5, default 3); mode=summary returns a short extractive digest (lead paragraph, outline and matching passages, at most " +
+			"3000 bytes); outline, passages and summary ignore offset. section=\"<heading or path>\" reads only that section. max_bytes can " +
+			"only lower the configured budget (default 18000, minimum 2000). max_chars is the legacy unit of max_bytes: its number is read " +
+			"as bytes (1000-200000).",
 		Annotations: &mcp.ToolAnnotations{
 			Title:          "DeepSeek URL Fetch (supplementary)",
 			ReadOnlyHint:   true,

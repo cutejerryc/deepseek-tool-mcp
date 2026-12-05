@@ -26,12 +26,12 @@ const (
 // FetchInput is the input schema of deepseek_fetch.
 type FetchInput struct {
 	URL      string `json:"url,omitempty" jsonschema:"Absolute http(s) URL to read (maximum 8192 characters)."`
-	Offset   *int   `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0. Ignored by mode=outline and mode=passages."`
+	Offset   *int   `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0. Ignored by mode=outline, mode=passages and mode=summary."`
 	MaxBytes *int   `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 	MaxChars *int   `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
-	Mode     string `json:"mode,omitempty" jsonschema:"content (default), outline or passages. outline lists headings with byte ranges and sizes; passages returns the parts that match question. Omitting mode with question selects passages."`
+	Mode     string `json:"mode,omitempty" jsonschema:"content (default), outline, passages or summary. Omitting mode selects passages when question is given."`
 	Section  string `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
-	Question string `json:"question,omitempty" jsonschema:"Return the passages that best match this question instead of page text. Omitting mode together with question selects passages."`
+	Question string `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: also list the matching passages."`
 	TopK     *int   `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
 }
 
@@ -42,6 +42,7 @@ const (
 	modeContent fetchMode = iota
 	modeOutline
 	modePassages
+	modeSummary
 )
 
 // fetchOptions holds the validated per-call options of deepseek_fetch.
@@ -91,11 +92,13 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 		mode = modeOutline
 	case "passages":
 		mode = modePassages
+	case "summary":
+		mode = modeSummary
 	default:
-		return fetchOptions{}, errors.New("mode must be one of content, outline, passages")
+		return fetchOptions{}, errors.New("mode must be one of content, outline, passages, summary")
 	}
-	if mode != modePassages && question != "" {
-		return fetchOptions{}, errors.New("question is only used by mode=passages; drop question or use mode=passages")
+	if mode != modePassages && mode != modeSummary && question != "" {
+		return fetchOptions{}, errors.New("question is only used by mode=passages or mode=summary; drop question or use one of those modes")
 	}
 	if mode == modePassages && question == "" {
 		return fetchOptions{}, errors.New("mode=passages requires question")

@@ -56,7 +56,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 			t.Errorf("first page missing %q:\n%s", want, first)
 		}
 	}
-	m := regexp.MustCompile(`Next: offset=(\d+)\. Jump to a section: section="One"\. Specific fact: question="…"\.$`).FindStringSubmatch(first)
+	m := regexp.MustCompile(`Next: offset=(\d+)\. Jump to a section: section="One"\. Specific fact: question="…"\. Digest: mode=summary\.$`).FindStringSubmatch(first)
 	if m == nil {
 		t.Fatalf("first page does not end with the continuation hints:\n%s", first)
 	}
@@ -80,6 +80,30 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 	}
 	if !strings.HasSuffix(later, "End of document.") {
 		t.Errorf("continuation page does not end the document:\n%s", later)
+	}
+}
+
+func TestRenderContentFirstPageWithoutHeadingOffersQuestion(t *testing.T) {
+	doc := markdown.Parse("", strings.Repeat("x", 5000))
+
+	first, err := renderContent(documentView(doc), "https://a.example", 0, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("first page: %v", err)
+	}
+	if strings.Contains(first, "Jump to a section") {
+		t.Errorf("heading-less first page offers a section jump:\n%s", first)
+	}
+	if !regexp.MustCompile(`Next: offset=\d+\. Specific fact: question="…"\. Digest: mode=summary\.$`).MatchString(first) {
+		t.Errorf("heading-less first page does not end with the question and digest hints:\n%s", first)
+	}
+
+	// The continuation page has no first-page hints.
+	later, err := renderContent(documentView(doc), "https://a.example", 1800, 2000, CacheFresh)
+	if err != nil {
+		t.Fatalf("later page: %v", err)
+	}
+	if strings.Contains(later, "Specific fact") || strings.Contains(later, "Digest:") {
+		t.Errorf("continuation page repeats the first-page hints:\n%s", later)
 	}
 }
 

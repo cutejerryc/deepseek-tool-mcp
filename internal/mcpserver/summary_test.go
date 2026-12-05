@@ -1,0 +1,304 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
+)
+
+// summaryDocument returns the view of a long document with one heading, three
+// large paragraphs and two small sections; the Install section contains the
+// query "install".
+func summaryDocument(t *testing.T) view {
+	t.Helper()
+	var md strings.Builder
+	md.WriteString("# Guide\n\n")
+	for i := 0; i < 3; i++ {
+		md.WriteString(strings.Repeat("a", 15000))
+		md.WriteString("\n\n")
+	}
+	md.WriteString("## Install\n\ninstall go first\n\n## Usage\n\nrun the server\n")
+	v, err := resolveView(markdown.Parse("", md.String()), "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	return v
+}
+
+func TestRenderSummaryExtractive(t *testing.T) {
+	v := summaryDocument(t)
+
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", 18000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if len(text) > 3000 {
+		t.Errorf("summary is %d bytes, over the 3000-byte cap", len(text))
+	}
+	for _, want := range []string{"Summary (extractive", "Outline:"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("summary missing %q:\n%s", want, text)
+		}
+	}
+
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "install", 18000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(focused): %v", err)
+	}
+	if !strings.Contains(focused, `Matches "install"`) {
+		t.Errorf("focused summary missing the matches block:\n%s", focused)
+	}
+	passageLine := regexp.MustCompile(`^\[\d+–\d+\]`)
+	lines := 0
+	for _, line := range strings.Split(focused, "\n") {
+		if passageLine.MatchString(line) {
+			lines++
+		}
+	}
+	if lines == 0 {
+		t.Errorf("focused summary shows no passage line:\n%s", focused)
+	}
+	if lines > 2 {
+		t.Errorf("focused summary shows %d passage lines, want at most 2:\n%s", lines, focused)
+	}
+	if len(focused) > 3000 {
+		t.Errorf("focused summary is %d bytes, over the 3000-byte cap", len(focused))
+	}
+
+	small, err := renderSummary(context.Background(), v, "https://a.example", "", 2000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(small budget): %v", err)
+	}
+	if len(small) > 2000 {
+		t.Errorf("summary at budget 2000 is %d bytes", len(small))
+	}
+}
+
+func TestRenderSummaryFooterVariants(t *testing.T) {
+	tests := []struct {
+		name string
+		md   string
+		want string
+	}{
+		{
+			"heading and more content",
+			"# A\n\n" + strings.Repeat("x", 2000),
+			`Need detail? Read a section: section="A", continue with offset=1200, or ask question="…".`,
+		},
+		{
+			"heading and no more content",
+			"# A\n\nshort\n",
+			`Need detail? Read a section: section="A", or ask question="…".`,
+		},
+		{
+			"no heading and more content",
+			strings.Repeat("x", 2000),
+			`Need detail? Continue with offset=1200, or ask question="…".`,
+		},
+		{
+			"no heading and no more content",
+			"short\n",
+			`Need detail? Ask question="…".`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := resolveView(markdown.Parse("", tt.md), "")
+			if err != nil {
+				t.Fatalf("resolveView: %v", err)
+			}
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+			if err != nil {
+				t.Fatalf("renderSummary: %v", err)
+			}
+			if !strings.HasSuffix(text, tt.want) {
+				t.Errorf("summary does not end with %q:\n%s", tt.want, text)
+			}
+		})
+	}
+}
+
+func TestRenderSummaryFooterQuotesSectionVerbatim(t *testing.T) {
+	const heading = `Using "go run"`
+	doc := markdown.Parse("", "## "+heading+"\n\nbody\n")
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if want := `section="Using "go run"", or ask question="…".`; !strings.HasSuffix(text, want) {
+		t.Errorf("summary does not end with the unescaped section path %q:\n%s", want, text)
+	}
+	if _, err := doc.ResolveSection(heading); err != nil {
+		t.Errorf("ResolveSection(%q): %v", heading, err)
+	}
+}
+
+func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
+	doc := markdown.Parse("", sectionDoc)
+	part, err := resolveView(doc, "API")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+	text, err := renderSummary(context.Background(), part, "https://a.example", "", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("Bytes: %d", doc.ContentEnd()),
+		"Section: API",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("section summary missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Guide > Quick start") {
+		t.Errorf("section summary includes a passage outside the section:\n%s", text)
+	}
+}
+
+func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
+	md := "# T\n\nintro\n\n## Install\n\ninstall now\n"
+	doc := markdown.Parse("", md)
+	v, err := resolveView(doc, "")
+	if err != nil {
+		t.Fatalf("resolveView: %v", err)
+	}
+
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	lead := strings.Trim(md, "\r\n")
+	if want := fmt.Sprintf("Summary (extractive, %d bytes)", len(lead)); !strings.Contains(text, want) {
+		t.Errorf("summary missing %q:\n%s", want, text)
+	}
+
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "install", 3000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary(focused): %v", err)
+	}
+	// The whole document is the lead, and the matching passage is printed again.
+	if want := fmt.Sprintf("Summary (extractive, %d bytes)", len(lead)+len("install now")); !strings.Contains(focused, want) {
+		t.Errorf("focused summary missing %q:\n%s", want, focused)
+	}
+}
+
+func TestRenderSummaryMatchesBeforeOutline(t *testing.T) {
+	v := summaryDocument(t)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "install", 1000, CacheFresh, nil)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	if len(text) > 1000 {
+		t.Errorf("summary is %d bytes, over the 1000-byte budget", len(text))
+	}
+	if !strings.Contains(text, `Matches "install"`) {
+		t.Errorf("summary dropped the matching passages at a tight budget:\n%s", text)
+	}
+	if strings.Contains(text, "Outline:") {
+		t.Errorf("summary kept the outline at a tight budget:\n%s", text)
+	}
+}
+
+func TestRenderSummaryNeedIsEnough(t *testing.T) {
+	for _, question := range []string{"", "install"} {
+		t.Run("question "+question, func(t *testing.T) {
+			v := summaryDocument(t)
+			prevNeed := 0
+			for budget := 1; budget <= 400; budget++ {
+				text, err := renderSummary(context.Background(), v, "https://a.example", question, budget, CacheFresh, nil)
+				if err == nil {
+					if len(text) > budget {
+						t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
+					}
+					if !utf8.ValidString(text) {
+						t.Fatalf("budget %d: summary is not valid UTF-8", budget)
+					}
+					continue
+				}
+				var tooSmall *BudgetTooSmallError
+				if !errors.As(err, &tooSmall) {
+					t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+				}
+				if tooSmall.Budget != budget {
+					t.Errorf("budget %d: BudgetTooSmallError.Budget = %d", budget, tooSmall.Budget)
+				}
+				if tooSmall.Need <= budget {
+					t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+				}
+				if prevNeed != 0 && tooSmall.Need != prevNeed {
+					t.Errorf("budget %d: Need = %d, want the stable %d", budget, tooSmall.Need, prevNeed)
+				}
+				prevNeed = tooSmall.Need
+
+				retry, err := renderSummary(context.Background(), v, "https://a.example", question, tooSmall.Need, CacheFresh, nil)
+				if err != nil {
+					t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+				}
+				if len(retry) != tooSmall.Need {
+					t.Errorf("budget %d: retry at Need %d is %d bytes, want the minimal layout", budget, tooSmall.Need, len(retry))
+				}
+				if !strings.Contains(retry, "Summary (extractive, 0 bytes)") {
+					t.Errorf("budget %d: retry at Need %d is not the minimal layout:\n%s", budget, tooSmall.Need, retry)
+				}
+				for _, unwanted := range []string{"Matches ", "Outline:"} {
+					if strings.Contains(retry, unwanted) {
+						t.Errorf("budget %d: retry at Need %d contains %q:\n%s", budget, tooSmall.Need, unwanted, retry)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRenderSummaryCutsAreUTF8Safe(t *testing.T) {
+	tests := []struct {
+		name     string
+		md       string
+		question string
+		budgets  []int
+	}{
+		{
+			"lead",
+			strings.Repeat("这是中文段落。", 500),
+			"",
+			[]int{300, 400, 500, 700, 1000, 1500, 2000, 3000},
+		},
+		{
+			"passage",
+			"## 安装\n\n" + strings.Repeat("这是安装步骤。", 100) + "\n\n" + strings.Repeat("无关内容。", 100),
+			"安装",
+			[]int{500, 700, 900, 1200, 2000, 3000},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v, err := resolveView(markdown.Parse("", tt.md), "")
+			if err != nil {
+				t.Fatalf("resolveView: %v", err)
+			}
+			for _, budget := range tt.budgets {
+				text, err := renderSummary(context.Background(), v, "https://a.example", tt.question, budget, CacheFresh, nil)
+				if err != nil {
+					t.Fatalf("budget %d: %v", budget, err)
+				}
+				if len(text) > budget {
+					t.Errorf("budget %d: summary is %d bytes", budget, len(text))
+				}
+				if !utf8.ValidString(text) {
+					t.Errorf("budget %d: summary is not valid UTF-8:\n%q", budget, text)
+				}
+			}
+		})
+	}
+}

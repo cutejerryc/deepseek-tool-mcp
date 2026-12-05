@@ -387,6 +387,19 @@ func TestMCPFetch(t *testing.T) {
 		}
 	})
 
+	t.Run("summary", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "mode": "summary"})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "Summary (extractive") {
+			t.Errorf("fetch text missing the extractive summary:\n%s", text)
+		}
+	})
+
 	t.Run("section", func(t *testing.T) {
 		_, apiServer := newFakeAPI(t)
 		session := newTestSession(t, newTestClient(t, apiServer.URL))
