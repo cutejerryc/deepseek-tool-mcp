@@ -79,7 +79,7 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 					"url": "https://example.com/a",
 					"snippet": "short",
 					"summary": "summary text",
-					"content": "",
+					"content": "page body text",
 					"site_name": "Example",
 					"site_icon": null,
 					"date": "2026-11-01T00:00:00Z",
@@ -151,6 +151,58 @@ func TestMCPToolsEndToEnd(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("search text missing %q:\n%s", want, text)
 			}
+		}
+	})
+
+	t.Run("max_bytes below minimum", func(t *testing.T) {
+		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      searchToolName,
+			Arguments: map[string]any{"query": "deepseek", "max_bytes": 1999},
+		})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if !res.IsError {
+			t.Fatal("expected tool error for max_bytes=1999")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "max_bytes must be at least 2000") {
+			t.Errorf("error text = %q", text)
+		}
+	})
+
+	t.Run("max_bytes cannot raise the budget", func(t *testing.T) {
+		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      searchToolName,
+			Arguments: map[string]any{"query": "deepseek", "max_bytes": 100000},
+		})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "Result A") {
+			t.Errorf("search text missing %q:\n%s", "Result A", text)
+		}
+	})
+
+	t.Run("need_content excerpt", func(t *testing.T) {
+		res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
+			Name:      searchToolName,
+			Arguments: map[string]any{"query": "deepseek", "need_content": true},
+		})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "Excerpt: page body text") {
+			t.Errorf("search text missing the excerpt:\n%s", text)
+		}
+		if strings.Contains(text, "Summary: summary text") {
+			t.Errorf("need_content should replace the summary:\n%s", text)
 		}
 	})
 

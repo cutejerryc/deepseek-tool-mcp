@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -54,6 +55,9 @@ func TestCutText(t *testing.T) {
 		{"sentence boundary", "First sentence. Second one ends.", 30, "First sentence.", 32, true},
 		{"sentence boundary keeps closers", "He said \"Done.\" Next part here.", 18, "He said \"Done.\"", 31, true},
 		{"unicode sentence boundary", "第一句话。第二句话。", 20, "第一句话。", 30, true},
+		{"paragraph boundary", "First paragraph.\n\nSecond paragraph is much longer.", 34, "First paragraph.", 50, true},
+		{"line boundary", "First line here\nSecond line is much longer.", 30, "First line here", 43, true},
+		{"newline after a sentence", "He said \"Done.\"\nNext line here and longer.", 28, "He said \"Done.\"", 42, true},
 		{"hard cut", "abcdefghijklmnopqrstuvwxyz", 10, "abcdefg…", 26, true},
 		{"hard cut multibyte", "汉字汉字汉字", 8, "汉…", 18, true},
 		{"limit below ellipsis", "abcdef", 2, "", 6, true},
@@ -76,6 +80,9 @@ func TestCutText(t *testing.T) {
 			}
 			if len(kept) > tt.limit {
 				t.Errorf("cutText(%q, %d) kept %d bytes, over the limit", tt.in, tt.limit, len(kept))
+			}
+			if tt.wantCut && kept != strings.TrimRightFunc(kept, unicode.IsSpace) {
+				t.Errorf("cutText(%q, %d) kept %q, which ends with whitespace", tt.in, tt.limit, kept)
 			}
 		})
 	}

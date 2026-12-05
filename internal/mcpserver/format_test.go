@@ -81,6 +81,27 @@ func TestPrepareSearchItems(t *testing.T) {
 	}
 }
 
+func TestPrepareSearchItemsKeepsParagraphs(t *testing.T) {
+	results := []deepseek.SearchResult{{
+		Title:   "A",
+		Summary: "\n first line\r\nsecond line \n",
+		Content: "\r\nFirst paragraph.\r\n\r\nSecond paragraph.\r\n",
+	}}
+
+	summary := prepareSearchItems(results, showSummary)
+	if want := "first line\nsecond line"; summary[0].Text != want {
+		t.Errorf("summary text = %q, want %q", summary[0].Text, want)
+	}
+
+	excerpt := prepareSearchItems(results, showExcerpt)
+	if excerpt[0].Label != "Excerpt" {
+		t.Errorf("excerpt label = %q, want %q", excerpt[0].Label, "Excerpt")
+	}
+	if want := "First paragraph.\n\nSecond paragraph."; excerpt[0].Text != want {
+		t.Errorf("excerpt text = %q, want %q", excerpt[0].Text, want)
+	}
+}
+
 func TestFormatSearchResult(t *testing.T) {
 	site := "Example"
 	date := "2026-11-01T00:00:00Z"
@@ -229,8 +250,8 @@ func TestFormatSearchResultExactFitHasNoCutNote(t *testing.T) {
 }
 
 // TestFormatSearchResultTinySharedLimit exercises budgets that leave only a few
-// bytes for each cut text. The text kept must never exceed L minus the marker,
-// even when that limit is smaller than the ellipsis appended by cutText.
+// bytes for each cut text. The text kept must never exceed the shared limit,
+// even when that limit is smaller than the ellipsis that cutText appends.
 func TestFormatSearchResultTinySharedLimit(t *testing.T) {
 	items := make([]searchItem, 2)
 	for i := range items {
@@ -264,23 +285,135 @@ func TestFormatSearchResultTinySharedLimit(t *testing.T) {
 			if !strings.HasPrefix(line, "   Summary: ") {
 				continue
 			}
-			kept := strings.TrimPrefix(line, "   Summary: ")
-			markerAt := strings.Index(kept, " … [original ")
-			if markerAt < 0 {
+			variable := strings.TrimPrefix(line, "   Summary: ")
+			keptLen := -1
+			if i := strings.Index(variable, " … [original "); i >= 0 {
+				keptLen = i
+			} else if i := strings.Index(variable, " [original "); i >= 0 {
+				// Hard cuts drop the marker's leading ellipsis, so the kept
+				// text ends where the marker's bracket section starts.
+				keptLen = i
+			}
+			if keptLen < 0 {
 				continue
 			}
 			sawCut = true
-			allowed := limit - len(kept[markerAt:])
+			allowed := limit
 			if allowed < 0 {
 				allowed = 0
 			}
-			if got := len(kept[:markerAt]); got > allowed {
-				t.Fatalf("budget %d: kept %d bytes, allowed %d (limit %d, marker %q)", budget, got, allowed, limit, kept[markerAt:])
+			if keptLen > allowed {
+				t.Fatalf("budget %d: kept %d bytes, allowed %d (limit %d)", budget, keptLen, allowed, limit)
 			}
 		}
 	}
 	if !sawCut {
 		t.Fatal("no budget in [300, 900] produced a cut result")
+	}
+}
+
+func TestCutSearchTextAvoidsDoubleEllipsis(t *testing.T) {
+	text := strings.Repeat("x", 100)
+	got := cutSearchText(text, 40)
+	if n := strings.Count(got, ellipsis); n != 1 {
+		t.Errorf("cut text contains %d ellipses, want 1: %q", n, got)
+	}
+	if !strings.HasSuffix(got, " [original 100 bytes]") {
+		t.Errorf("cut text has no marker: %q", got)
+	}
+	if want := 40 + len(" [original 100 bytes]"); len(got) != want {
+		t.Errorf("cut text is %d bytes, want %d: %q", len(got), want, got)
+	}
+}
+
+// TestFormatSearchResultAllocationUsesLimitPlusMarker pins the shared
+// allocation: every cut result keeps up to L bytes of text and then its marker
+// on top of those L bytes.
+func TestFormatSearchResultAllocationUsesLimitPlusMarker(t *testing.T) {
+	texts := []string{
+		strings.Repeat("a", 100),
+		strings.Repeat(".", 200),
+		strings.Repeat(".", 300),
+	}
+	items := make([]searchItem, len(texts))
+	empty := make([]searchItem, len(texts))
+	for i, text := range texts {
+		items[i] = searchItem{
+			Rank:      i + 1,
+			Title:     "T",
+			URL:       "https://a.example",
+			Authority: -1,
+			Label:     "Summary",
+			Text:      text,
+		}
+		empty[i] = items[i]
+		empty[i].Label, empty[i].Text = "", ""
+	}
+
+	// Dots end a sentence at every position, so cut texts keep exactly L bytes
+	// and need no ellipsis. The extra 560 bytes leave the 100-byte text intact
+	// and cut the 200 and 300-byte texts.
+	budget := len(formatSearchResult("q", 3, empty, 100000)) + 560
+	text := formatSearchResult("q", 3, items, budget)
+	if len(text) > budget {
+		t.Fatalf("output is %d bytes, over the %d-byte budget", len(text), budget)
+	}
+	limit := sharedLimitFromOutput(t, text)
+	if limit < 100 || limit >= 200 {
+		t.Fatalf("shared limit = %d, want the 100-byte result uncut and the longer two cut", limit)
+	}
+	if !strings.Contains(text, strings.Repeat("a", 100)) {
+		t.Errorf("the 100-byte result should be uncut:\n%s", text)
+	}
+
+	cut := 0
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, "   Summary: ") {
+			continue
+		}
+		variable := strings.TrimPrefix(line, "   Summary: ")
+		if variable == strings.Repeat("a", 100) {
+			continue
+		}
+		markerAt := strings.Index(variable, " … [original ")
+		if markerAt < 0 {
+			t.Fatalf("cut result has no marker: %q", line)
+		}
+		cut++
+		if got, want := len(variable), limit+len(variable[markerAt:]); got != want {
+			t.Errorf("cut result is %d bytes, want limit+marker = %d: %q", got, want, line)
+		}
+	}
+	if cut != 2 {
+		t.Errorf("%d results were cut, want 2:\n%s", cut, text)
+	}
+}
+
+// TestFitSearchPrefixNegativeLimit covers the case where the shared limit
+// would go below zero: the prefix must either be rejected or render within
+// avail with markers only.
+func TestFitSearchPrefixNegativeLimit(t *testing.T) {
+	items := []searchItem{
+		{Rank: 1, Title: "A", URL: "https://a.example", Authority: -1, Label: "Summary", Text: strings.Repeat("a", 10)},
+		{Rank: 2, Title: "B", URL: "https://b.example", Authority: -1, Label: "Summary", Text: strings.Repeat("b", 1000)},
+	}
+	// 36 bytes leave room for the two markers but not for any text, which
+	// drives the unclamped shared limit below zero.
+	avail := 36
+	for _, item := range items {
+		avail += len(searchItemFixed(item)) + 2
+	}
+
+	fit, ok := fitSearchPrefix(items, avail)
+	if !ok {
+		return // dropping results is the correct way to keep the budget
+	}
+	var b strings.Builder
+	for _, item := range items[:fit.kept] {
+		b.WriteString(renderSearchItem(item, fit.limit))
+	}
+	if got := len(b.String()); got > avail {
+		t.Errorf("rendered prefix is %d bytes, over the %d-byte area", got, avail)
 	}
 }
 

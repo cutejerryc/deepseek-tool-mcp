@@ -57,7 +57,8 @@ func truncateBytes(s string, max int) string {
 	return s[:max]
 }
 
-// cutText shortens s to at most limit bytes, preferring a sentence end near the limit.
+// cutText shortens s to at most limit bytes, preferring a paragraph break, then
+// a line break, then a sentence end near the limit.
 // It returns the kept text, the original byte length and whether a cut happened.
 func cutText(s string, limit int) (kept string, orig int, cut bool) {
 	orig = len(s)
@@ -67,10 +68,39 @@ func cutText(s string, limit int) (kept string, orig int, cut bool) {
 	if limit < len(ellipsis) {
 		return "", orig, true
 	}
+	if end := blockEnd(s, limit); end > 0 {
+		return strings.TrimRightFunc(s[:end], unicode.IsSpace), orig, true
+	}
 	if end := sentenceEnd(s, limit); end > 0 {
 		return strings.TrimRightFunc(s[:end], unicode.IsSpace), orig, true
 	}
-	return truncateBytes(s, limit-3) + ellipsis, orig, true
+	return truncateBytes(s, limit-len(ellipsis)) + ellipsis, orig, true
+}
+
+// blockEnd returns the last byte offset in [limit/2, limit] at which the text
+// ends a paragraph (a newline followed by a blank line or by the end of the
+// text) or, when no paragraph ends there, a line. It returns 0 when neither
+// kind of boundary exists.
+func blockEnd(s string, limit int) int {
+	min := limit / 2
+	line, paragraph := 0, 0
+	for i := 0; i < len(s) && i < limit; i++ {
+		if s[i] != '\n' {
+			continue
+		}
+		end := i + 1
+		if end < min {
+			continue
+		}
+		line = end
+		if end == len(s) || s[end] == '\n' {
+			paragraph = end
+		}
+	}
+	if paragraph > 0 {
+		return paragraph
+	}
+	return line
 }
 
 // sentenceEnd returns the last byte offset at or before limit that closes a

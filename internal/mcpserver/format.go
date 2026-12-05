@@ -51,18 +51,16 @@ func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode) []
 			Authority: r.Authority,
 			Score:     r.RerankScore,
 		}
+		label, text := "Summary", r.Summary
 		if mode == showExcerpt {
-			if text := cleanInline(r.Content); text != "" {
-				item.Label, item.Text = "Excerpt", text
-			} else if text := cleanInline(r.Snippet); text != "" {
-				item.Label, item.Text = "Snippet", text
-			}
-		} else {
-			if text := cleanInline(r.Summary); text != "" {
-				item.Label, item.Text = "Summary", text
-			} else if text := cleanInline(r.Snippet); text != "" {
-				item.Label, item.Text = "Snippet", text
-			}
+			label, text = "Excerpt", r.Content
+		}
+		item.Label, item.Text = label, cleanBlock(text)
+		if item.Text == "" {
+			item.Label, item.Text = "Snippet", cleanBlock(r.Snippet)
+		}
+		if item.Text == "" {
+			item.Label = ""
 		}
 		items[i] = item
 	}
@@ -151,16 +149,18 @@ func fitSearchPrefix(items []searchItem, avail int) (searchFit, bool) {
 		fixedSum += fixed + 2 // newline after the text line plus the blank line
 		lengths[i] = len(item.Text)
 		markers[i] = len(cutMarker(len(item.Text)))
-		// A text either fits whole or pays for its marker; a cut text also
-		// reserves the ellipsis floor that cutText keeps when its limit is
-		// below 3 bytes.
-		minimum += min(lengths[i], markers[i]+len(ellipsis))
+		// A text either fits whole or is cut down to no text plus its marker,
+		// so reserve the smaller of the two possible variable parts.
+		minimum += min(lengths[i], markers[i])
 	}
 	if fixedSum+minimum > avail {
 		return searchFit{}, false
 	}
 
 	limit := sharedLimit(lengths, markers, avail-fixedSum)
+	if limit < 0 {
+		limit = 0 // a cut text keeps no text; only its marker must fit
+	}
 
 	need := fixedSum
 	cut := 0
@@ -173,8 +173,8 @@ func fitSearchPrefix(items []searchItem, avail int) (searchFit, bool) {
 			continue
 		}
 		cut++
-		// A cut text never renders more than the shared limit or its marker.
-		need += max(limit, markers[i])
+		// A cut text keeps at most limit bytes and is followed by its marker.
+		need += limit + markers[i]
 	}
 	if need > avail {
 		return searchFit{}, false
@@ -201,7 +201,11 @@ func formatSearchResult(query string, requested int, items []searchItem, budget 
 	var fit searchFit
 	footer := ""
 	for {
-		fit = fitSearchItems(items, budget-len(head)-len(footer))
+		slack := 0
+		if footer == "" {
+			slack = 2 // the final item's two trailing newlines are trimmed
+		}
+		fit = fitSearchItems(items, budget-len(head)-len(footer)+slack)
 		next := searchFooter(fit)
 		if len(next) <= len(footer) {
 			footer = next
@@ -220,7 +224,7 @@ func formatSearchResult(query string, requested int, items []searchItem, budget 
 		b.WriteString(renderSearchItem(item, fit.limit))
 	}
 	b.WriteString(footer)
-	return b.String()
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func searchFooter(fit searchFit) string {
@@ -274,7 +278,10 @@ func cutSearchText(text string, limit int) string {
 		return text
 	}
 	marker := cutMarker(len(text))
-	kept, _, _ := cutText(text, limit-len(marker))
+	kept, _, _ := cutText(text, limit)
+	if strings.HasSuffix(kept, ellipsis) {
+		marker = strings.TrimPrefix(marker, " "+ellipsis)
+	}
 	return kept + marker
 }
 
@@ -324,5 +331,13 @@ func cleanInline(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", " ")
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.TrimSpace(s)
+}
+
+// cleanBlock normalizes line endings and trims outer whitespace while keeping
+// the line and paragraph breaks inside s.
+func cleanBlock(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	return strings.TrimSpace(s)
 }
