@@ -614,10 +614,7 @@ func compactOutline(v view) string {
 		sep  = " · "
 	)
 	entries := make([]string, 0, len(v.doc.Sections))
-	for _, section := range v.doc.Sections {
-		if section.Start < v.from || section.Start >= v.to {
-			continue
-		}
+	for _, section := range v.sections() {
 		if section.Heading.Level > outlineMaxLevel {
 			continue
 		}
