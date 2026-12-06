@@ -35,6 +35,24 @@ type view struct {
 	section  string // heading path when limited to a section, otherwise ""
 }
 
+// offsetError reports an offset that a view cannot start from. It is a
+// per-document error: a batch prints it as that item's error entry, while a
+// single-URL call returns it unchanged.
+type offsetError struct{ msg string }
+
+func (e *offsetError) Error() string { return e.msg }
+
+// isDocumentViewError reports whether err is a deterministic failure of one
+// document's view: a section it does not have or an offset outside it. A batch
+// prints such an error as the item's error entry; any other render error stays
+// the call's error so programming bugs are not hidden.
+func isDocumentViewError(err error) bool {
+	var missing *markdown.SectionNotFoundError
+	var ambiguous *markdown.AmbiguousSectionError
+	var offset *offsetError
+	return errors.As(err, &missing) || errors.As(err, &ambiguous) || errors.As(err, &offset)
+}
+
 // resolveView returns the view of doc selected by section. An empty section
 // selects the whole document.
 func resolveView(doc *markdown.Doc, section string) (view, error) {
@@ -77,6 +95,19 @@ func (v view) contentEnd() int {
 		end = v.to
 	}
 	return end
+}
+
+// suggests reports whether path can be offered as a section= suggestion: it
+// must be short enough to print unclipped and must resolve to itself in the
+// document. A heading whose own text contains ">" is a valid section but its
+// path is split on ">" by ResolveSection, so suggesting it would be a dead
+// end. An ambiguous path is rejected too.
+func (v view) suggests(path string) bool {
+	if path == "" || !suggestable(path) {
+		return false
+	}
+	sec, err := v.doc.ResolveSection(path)
+	return err == nil && sec.Heading.Path == path
 }
 
 // sections returns the sections whose headings start inside the view, in
@@ -199,12 +230,14 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 			itemOpts.budget = share
 			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], items[i].extra, itemOpts, items[i].status, sum)
 			if err != nil {
+				// A budget failure and a deterministic view failure (missing or
+				// ambiguous section, offset outside the view) are the item's
+				// error entry; the entry names its URL. Any other error is a
+				// bug and stays the call's error.
 				var tooSmall *BudgetTooSmallError
-				if !errors.As(err, &tooSmall) {
+				if !errors.As(err, &tooSmall) && !isDocumentViewError(err) {
 					return "", err
 				}
-				// The item cannot hold its share; print it as an error entry
-				// and split the remaining budget again without it.
 				failed[i] = true
 				failEntries[i] = truncateBytes(failureEntry(labels[i], items[i].url, err.Error()), allow)
 				converted = true
@@ -271,10 +304,10 @@ func renderOutline(v view, url, label, extra string, budget int, status CacheSta
 	}
 
 	// The footer offers a section jump when the list has a heading that is
-	// short enough to suggest; otherwise it only offers a question and a byte
-	// offset.
+	// short enough to suggest and resolves; otherwise it only offers a question
+	// and a byte offset.
 	footer := func(next int) string {
-		if firstPath == "" || !suggestable(firstPath) {
+		if !v.suggests(firstPath) {
 			return fmt.Sprintf("Ask a question: question=\"…\", or start from a byte offset: offset=%d.", next)
 		}
 		return fmt.Sprintf("Read a section: section=\"%s\", or ask a question: question=\"…\", or start from a byte offset: offset=%d.", firstPath, next)
@@ -380,10 +413,10 @@ func renderContent(v view, url, label, extra string, offset, budget int, status 
 
 	if v.scope() == "document" {
 		if offset > total {
-			return "", fmt.Errorf("offset %d is beyond the end of the document (%d bytes)", offset, total)
+			return "", &offsetError{fmt.Sprintf("offset %d is beyond the end of the document (%d bytes)", offset, total)}
 		}
 	} else if offset != 0 && (offset < v.from || offset > v.to) {
-		return "", fmt.Errorf("offset %d is outside section %q (%d–%d bytes)", offset, v.section, v.from, v.to)
+		return "", &offsetError{fmt.Sprintf("offset %d is outside section %q (%d–%d bytes)", offset, v.section, v.from, v.to)}
 	}
 
 	firstPage := offset == 0
@@ -709,10 +742,12 @@ func writeRefetchNote(b *strings.Builder, status CacheStatus) {
 	}
 }
 
-// contentTitle returns a document title for the header line: an empty title
-// becomes "(untitled)" and the text is capped at maxTitleBytes.
+// contentTitle returns a document title for the header line: the title is
+// reduced to one line, an empty title becomes "(untitled)" and the text is
+// capped at maxTitleBytes. The title is untrusted, so it must not inject lines
+// into the header.
 func contentTitle(title string) string {
-	return truncateBytes(display(title, "(untitled)"), maxTitleBytes)
+	return truncateBytes(cleanInline(display(title, "(untitled)")), maxTitleBytes)
 }
 
 // contentFooter renders the blank line and the lines after the page body. A
@@ -731,7 +766,7 @@ func contentFooter(v view, page markdown.Page, firstPage bool) string {
 		lines = append(lines, splitNote)
 	}
 	if v.scope() == "section" {
-		if suggestable(v.section) {
+		if v.suggests(v.section) {
 			lines = append(lines, fmt.Sprintf("Next: offset=%d section=\"%s\".", page.Next, v.section))
 		} else {
 			lines = append(lines, fmt.Sprintf("Next: offset=%d.", page.Next))
@@ -740,7 +775,7 @@ func contentFooter(v view, page markdown.Page, firstPage bool) string {
 	}
 	next := fmt.Sprintf("Next: offset=%d.", page.Next)
 	if firstPage {
-		if path := v.firstHeadingPath(); path != "" && suggestable(path) {
+		if path := v.firstHeadingPath(); v.suggests(path) {
 			next += fmt.Sprintf(" Jump to a section: section=\"%s\".", path)
 		}
 		next += ` Specific fact: question="…".`
