@@ -39,6 +39,62 @@ type summaryInputLimiter interface {
 
 var errNoSummarizer = errors.New("no LLM summarizer is configured")
 
+// summaryKey identifies one model request within one batch. The model and the
+// system prompt are fixed by the summarizer that owns the cache, so the page
+// text, the question and the answer cap are enough to tell requests apart.
+type summaryKey struct {
+	text     string
+	question string
+	maxBytes int
+}
+
+// summaryResult is a cached model answer or error.
+type summaryResult struct {
+	text string
+	err  error
+}
+
+// cachedSummarizer reuses model answers inside one renderBatch call. The batch
+// retry loop re-renders the pending items after an item is converted, and
+// every re-render would otherwise pay for the model again. renderBatch renders
+// items one at a time, so the map needs no lock.
+type cachedSummarizer struct {
+	inner summarizer
+	cache map[summaryKey]summaryResult
+}
+
+// limitedCachedSummarizer is a cachedSummarizer whose input limit comes from
+// the summarizer it wraps. It is used only when the wrapped summarizer has a
+// limit, so a summarizer without one does not gain a truncation Note.
+type limitedCachedSummarizer struct {
+	*cachedSummarizer
+	limit summaryInputLimiter
+}
+
+// newCachedSummarizer wraps inner so equal calls share one answer. The cache
+// lives as long as the returned summarizer, which is one renderBatch call.
+func newCachedSummarizer(inner summarizer) summarizer {
+	c := &cachedSummarizer{inner: inner, cache: make(map[summaryKey]summaryResult)}
+	if limit, ok := inner.(summaryInputLimiter); ok {
+		return &limitedCachedSummarizer{cachedSummarizer: c, limit: limit}
+	}
+	return c
+}
+
+func (c *cachedSummarizer) Model() string { return c.inner.Model() }
+
+func (c *cachedSummarizer) Summarize(ctx context.Context, text, question string, maxBytes int) (string, error) {
+	key := summaryKey{text: text, question: question, maxBytes: maxBytes}
+	if result, ok := c.cache[key]; ok {
+		return result.text, result.err
+	}
+	out, err := c.inner.Summarize(ctx, text, question, maxBytes)
+	c.cache[key] = summaryResult{text: out, err: err}
+	return out, err
+}
+
+func (c *limitedCachedSummarizer) MaxInputBytes() int { return c.limit.MaxInputBytes() }
+
 // renderSummary renders a digest of v. With engineLLM a non-nil sum writes the
 // digest; when the call fails, or for the default engineExtract, the page
 // itself supplies an extractive digest: the page opening, the compact outline
@@ -51,19 +107,29 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	}
 	if engine == engineLLM {
 		page := v.doc.Markdown[v.from:v.to]
-		text, err := "", errNoSummarizer
+		model := ""
+		next, note := -1, ""
 		if sum != nil {
-			text, err = sum.Summarize(ctx, page, question, summaryModelBytes)
-		}
-		if err == nil {
-			next, note := -1, ""
+			model = sum.Model()
 			if limit, ok := sum.(summaryInputLimiter); ok {
 				if sent := truncateBytes(page, limit.MaxInputBytes()); len(sent) < len(page) {
 					note = fmt.Sprintf("Note: only the first %d of %d bytes were sent to the model.", len(sent), len(page))
 					next = v.from + len(sent)
 				}
 			}
-			return renderModelSummary(v, url, label, withNote(note, extra), sum.Model(), text, next, budget, status)
+			// An item that cannot fit even the minimal model layout is a
+			// budget error, not a model call: it would only be converted after
+			// paying for a digest it can never print.
+			if _, _, need := modelSummaryFloor(v, url, label, withNote(note, extra), model, next, status); budget < need {
+				return "", &BudgetTooSmallError{Budget: budget, Need: need}
+			}
+		}
+		text, err := "", errNoSummarizer
+		if sum != nil {
+			text, err = sum.Summarize(ctx, page, question, summaryModelBytes)
+		}
+		if err == nil {
+			return renderModelSummary(v, url, label, withNote(note, extra), model, text, next, budget, status)
 		}
 		extra = withNote("LLM summary unavailable: "+boundedError(err)+"; showing an extractive summary instead.", extra)
 	}
@@ -191,19 +257,24 @@ func withNote(note, extra string) string {
 	}
 }
 
+// modelSummaryFloor returns the header builder and the footer of the model
+// layout, and the size of its minimal form: a zero-byte digest.
+func modelSummaryFloor(v view, url, label, extra, model string, next int, status CacheStatus) (header func(size int) string, footer string, need int) {
+	footer = summaryFooter(v.firstHeadingPath(), next >= 0 && next < v.contentEnd(), next)
+	total := v.doc.ContentEnd()
+	header = func(size int) string {
+		return summaryHeader(v, url, label, extra, model, total, size, status)
+	}
+	return header, footer, len(header(0)) + len("\n\n") + len(footer)
+}
+
 // renderModelSummary renders the digest the model wrote. It mirrors the
 // extractive layout: the model text takes the place of the lead, the compact
 // outline follows when the budget leaves room, and the footer offers the same
 // next steps. next is the offset at which the page continues after the bytes
 // the model read, or -1 when the model read the whole selection.
 func renderModelSummary(v view, url, label, extra, model, text string, next, budget int, status CacheStatus) (string, error) {
-	total := v.doc.ContentEnd()
-	footer := summaryFooter(v.firstHeadingPath(), next >= 0 && next < v.contentEnd(), next)
-	header := func(size int) string {
-		return summaryHeader(v, url, label, extra, model, total, size, status)
-	}
-
-	need := len(header(0)) + len("\n\n") + len(footer)
+	header, footer, need := modelSummaryFloor(v, url, label, extra, model, next, status)
 	if budget < need {
 		return "", &BudgetTooSmallError{Budget: budget, Need: need}
 	}

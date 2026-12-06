@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -258,5 +259,49 @@ func TestRenderSummaryModelNoteWhenInputTruncated(t *testing.T) {
 	}
 	if strings.Contains(text, "Note: only the first") {
 		t.Errorf("summary notes a truncation that did not happen:\n%s", text)
+	}
+}
+
+func TestCachedSummarizerReusesAnswers(t *testing.T) {
+	fake := &fakeSummarizer{model: "fake-model", text: "digest"}
+	cached := newCachedSummarizer(fake)
+	for i := 0; i < 2; i++ {
+		out, err := cached.Summarize(context.Background(), "page", "question", 1500)
+		if err != nil || out != "digest" {
+			t.Fatalf("call %d: Summarize = %q, %v", i, out, err)
+		}
+	}
+	if fake.calls != 1 {
+		t.Errorf("Summarize called %d times for one request, want 1", fake.calls)
+	}
+	if got := cached.Model(); got != "fake-model" {
+		t.Errorf("Model = %q, want fake-model", got)
+	}
+
+	fake.text, fake.err = "", errors.New("down")
+	for i := 0; i < 2; i++ {
+		if _, err := cached.Summarize(context.Background(), "page", "other", 1500); err == nil {
+			t.Fatalf("call %d: a changed request reused the cached answer", i)
+		}
+	}
+	if fake.calls != 2 {
+		t.Errorf("Summarize called %d times, want 2 (one per distinct request), so errors are cached too", fake.calls)
+	}
+}
+
+func TestCachedSummarizerDelegatesInputLimit(t *testing.T) {
+	_, client := newChatAPI(t)
+	cached := newCachedSummarizer(newLLMSummarizer(client, "deepseek-flash", 20))
+	limit, ok := cached.(summaryInputLimiter)
+	if !ok {
+		t.Fatal("the cached summarizer hides the input limit")
+	}
+	if got := limit.MaxInputBytes(); got != 20 {
+		t.Errorf("MaxInputBytes = %d, want 20", got)
+	}
+
+	fake := &fakeSummarizer{model: "fake-model"}
+	if _, ok := newCachedSummarizer(fake).(summaryInputLimiter); ok {
+		t.Error("a cached summarizer without a limit exposes MaxInputBytes")
 	}
 }

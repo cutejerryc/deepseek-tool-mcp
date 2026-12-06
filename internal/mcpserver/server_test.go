@@ -48,6 +48,7 @@ type fakeAPI struct {
 	fetchCalls  atomic.Int32
 	chatCalls   atomic.Int32
 	lastSearch  atomic.Value // deepseek.SearchRequest
+	lastChat    atomic.Value // deepseek.ChatRequest
 	chatFail    atomic.Bool  // answers chat requests with HTTP 500
 }
 
@@ -83,6 +84,9 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 			}`)
 		case deepseek.ChatPath:
 			api.chatCalls.Add(1)
+			var chat deepseek.ChatRequest
+			_ = json.NewDecoder(r.Body).Decode(&chat)
+			api.lastChat.Store(chat)
 			if api.chatFail.Load() {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = io.WriteString(w, `{"error":{"message":"model is down"}}`)
@@ -95,6 +99,13 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				URL string `json:"url"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			// A page whose header alone is larger than a batch share at the
+			// minimum budget: a 300-byte title, a 290-byte parent heading and
+			// a long URL. The Steps section is shared with /sections.
+			if strings.HasPrefix(body.URL, "https://example.com/wide/") {
+				_, _ = io.WriteString(w, `{"title":"`+strings.Repeat("T", 300)+`","content":"# `+strings.Repeat("H", 290)+`\n\n## Steps\n\n`+strings.Repeat("x", 2000)+`"}`)
+				return
+			}
 			if body.URL == "https://example.com/page" || body.URL == "https://example.com/page2" || strings.HasPrefix(body.URL, "https://example.com/long/") {
 				_, _ = io.WriteString(w, `{"title":"Fetched","content":"`+strings.Repeat("x", 2000)+`"}`)
 				return
@@ -772,6 +783,49 @@ func TestMCPFetchLLMSummary(t *testing.T) {
 		}
 		if text := toolText(t, res); !strings.Contains(text, "engine must be extract or llm") {
 			t.Errorf("error text = %q", text)
+		}
+	})
+
+	// A batch that converts one item re-renders the other items; each item
+	// must reach the model at most once, and a converted item not at all.
+	t.Run("batch summarizes each item once", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		const prefix = "https://example.com/wide/"
+		wideURL := prefix + strings.Repeat("a", 4000-len(prefix))
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls":      []string{"https://example.com/sections", wideURL},
+			"mode":      "summary",
+			"engine":    "llm",
+			"section":   "Steps",
+			"max_bytes": 4000,
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if got := api.chatCalls.Load(); got != 1 {
+			t.Errorf("chat called %d times, want 1 (once for the fitting item, never for the converted one)", got)
+		}
+		if !strings.Contains(text, "LLM digest.") {
+			t.Errorf("fetch text missing the model digest:\n%s", text)
+		}
+		if strings.Contains(text, "LLM summary unavailable") {
+			t.Errorf("fetch text reports a failed summary:\n%s", text)
+		}
+		if !strings.Contains(text, "## [2/2] "+prefix) || !strings.Contains(text, "ERROR: Budget") {
+			t.Errorf("fetch text has no converted entry for the wide item:\n%s", text)
+		}
+		chat, ok := api.lastChat.Load().(deepseek.ChatRequest)
+		if !ok {
+			t.Fatal("the fake chat API received no request")
+		}
+		if !strings.Contains(chat.Messages[1].Content, "step one") {
+			t.Errorf("the model was asked about the wrong page: %q", chat.Messages[1].Content)
+		}
+		if len(text) > 4000 {
+			t.Errorf("batch is %d bytes, over the 4000-byte budget", len(text))
 		}
 	})
 }

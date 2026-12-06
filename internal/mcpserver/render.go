@@ -142,8 +142,12 @@ func titleLine(label, title string) string {
 // document becomes an error entry and the split repeats until every share
 // fits. labelled marks a call that gave urls, whose entries carry their
 // [i/n] label even when deduplication left one URL. sum writes model
-// summaries; it may be nil.
+// summaries; it may be nil. Model answers are cached for this call, so the
+// split below can re-render a pending item without calling the model again.
 func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labelled bool, sum summarizer) (string, error) {
+	if sum != nil {
+		sum = newCachedSummarizer(sum)
+	}
 	labels := make([]string, len(items))
 	if labelled {
 		for i := range items {
