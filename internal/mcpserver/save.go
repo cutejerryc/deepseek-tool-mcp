@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
 
 // savedNameRE matches the names saveDocument creates: the first 16 hex digits
@@ -62,28 +64,7 @@ func saveDocument(dir, url, markdownText string) (savedFile, error) {
 		return savedFile{}, fmt.Errorf("rename temporary file: %w", err)
 	}
 	remove = false
-	return savedFile{Path: path, Bytes: len(markdownText), Lines: countLines(markdownText)}, nil
-}
-
-// countLines counts the lines of text the same way markdown.Doc.LineCount
-// does: a line ends at "\n" or at a "\r" not followed by "\n", and a final
-// line without a line break counts too.
-func countLines(text string) int {
-	count := 0
-	for i := 0; i < len(text); i++ {
-		switch text[i] {
-		case '\n':
-			count++
-		case '\r':
-			if i+1 == len(text) || text[i+1] != '\n' {
-				count++
-			}
-		}
-	}
-	if len(text) > 0 && text[len(text)-1] != '\n' && text[len(text)-1] != '\r' {
-		count++
-	}
-	return count
+	return savedFile{Path: path, Bytes: len(markdownText), Lines: markdown.CountLines(markdownText)}, nil
 }
 
 // saveLine writes text to the file for url and returns the header line that

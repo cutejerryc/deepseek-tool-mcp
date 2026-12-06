@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cutejerryc/deepseek-tool-mcp/internal/markdown"
 )
 
 func TestSaveDocument(t *testing.T) {
@@ -64,6 +66,28 @@ func TestSaveDocument(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Errorf("directory holds %d files after overwrite, want 1", len(entries))
+	}
+}
+
+func TestSaveDocumentLinesMatchMarkdownCountLines(t *testing.T) {
+	dir := t.TempDir()
+	tests := []struct {
+		name string
+		text string
+	}{
+		{"lone CR", "a\rb\r"},
+		{"unterminated final line", "a\nb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sf, err := saveDocument(dir, tt.name, tt.text)
+			if err != nil {
+				t.Fatalf("saveDocument: %v", err)
+			}
+			if want := markdown.CountLines(tt.text); sf.Lines != want {
+				t.Errorf("Lines = %d, want markdown.CountLines = %d", sf.Lines, want)
+			}
+		})
 	}
 }
 

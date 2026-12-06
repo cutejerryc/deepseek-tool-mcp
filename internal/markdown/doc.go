@@ -59,25 +59,28 @@ func Parse(title, md string) *Doc {
 // Length returns the byte length of the document.
 func (d *Doc) Length() int { return len(d.Markdown) }
 
-// LineCount returns the number of lines; a final unterminated line counts.
-func (d *Doc) LineCount() int {
-	md := d.Markdown
+// CountLines returns the number of lines in text; a line ends at "\n" or at a
+// "\r" not followed by "\n", and a final unterminated line counts.
+func CountLines(text string) int {
 	count := 0
-	for i := 0; i < len(md); i++ {
-		switch md[i] {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
 		case '\n':
 			count++
 		case '\r':
-			if i+1 == len(md) || md[i+1] != '\n' {
+			if i+1 == len(text) || text[i+1] != '\n' {
 				count++
 			}
 		}
 	}
-	if len(md) > 0 && md[len(md)-1] != '\n' && md[len(md)-1] != '\r' {
+	if len(text) > 0 && text[len(text)-1] != '\n' && text[len(text)-1] != '\r' {
 		count++
 	}
 	return count
 }
+
+// LineCount returns the number of lines; a final unterminated line counts.
+func (d *Doc) LineCount() int { return CountLines(d.Markdown) }
 
 // NormalizeTitle reduces a heading or label to a comparable form: links keep
 // their text, HTML tags and inline markers are dropped, letters are lowercased
