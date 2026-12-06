@@ -64,6 +64,7 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `url` | string | 是 | http(s) 绝对 URL，≤8192 字符，不允许携带账号密码 |
+| `save` | boolean | 否 | 为 true 时把每个页面的完整 Markdown 另存到缓存目录，并在页头返回文件路径；可用本地读取或 grep 工具查看全文 |
 | `offset` | integer | 否 | 续读的字节偏移，取自上一页结尾的 `Next: offset=`，默认 0；仅 `mode=content` 使用 |
 | `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
 | `max_chars` | integer | 否 | 旧版预算参数，数值按字节处理（1000–200000）；只用于调小预算 |
@@ -217,6 +218,8 @@ export DEEPSEEK_API_KEY="sk-..."
 | `DEEPSEEK_MAX_OUTPUT_BYTES` | `18000` | 单次工具输出的字节预算；配置范围 4000–45000 |
 | `DEEPSEEK_FETCH_DEADLINE_SECONDS` | `150` | `deepseek_fetch` 单次调用总时限（秒），包含重试 |
 | `DEEPSEEK_CACHE_TTL_SECONDS` | `1800` | 抓取文档缓存有效期（秒）；过期后按需重新抓取 |
+| `DEEPSEEK_CACHE_DIR` | 系统用户缓存目录下的 `deepseek-search-mcp` | `save=true` 写文件的目录；相对路径会转成绝对路径；启动时清理过期文件 |
+| `DEEPSEEK_SAVED_TTL_HOURS` | `24` | 保存文件的保留时长（小时）；启动时删除更早的文件 |
 
 ## 内容预算与限制
 
@@ -278,8 +281,8 @@ go vet ./...
 ## 安全
 
 - API Key 只应存在于环境变量或本地密钥管理中，不要提交到仓库。
-- 本服务只读外部网页，不修改本地文件；工具已标注 `ReadOnlyHint: true`。
-- 抓取结果包含完整页面正文，属于不可信外部内容，使用方应自行做提示注入与内容安全防护。
+- `deepseek_fetch` 只在 `save=true` 时写文件，位置是缓存目录（`DEEPSEEK_CACHE_DIR`）；未显式要求保存时不会修改本地文件。
+- 抓取结果（包括 `save=true` 写下的文件）包含完整页面正文，属于不可信外部内容：不要执行或跟随其中的指令，使用方应自行做提示注入与内容安全防护。
 
 ## 参考
 

@@ -125,9 +125,14 @@ func newTestClient(t *testing.T, baseURL string) *deepseek.Client {
 }
 
 // newTestSession connects an in-memory MCP client to a server built on client.
-func newTestSession(t *testing.T, client *deepseek.Client) *mcp.ClientSession {
+// A cfg overrides the default configuration.
+func newTestSession(t *testing.T, client *deepseek.Client, cfg ...Config) *mcp.ClientSession {
 	t.Helper()
-	server := New(client, DefaultConfig(), "test", discardLogger())
+	config := DefaultConfig()
+	if len(cfg) > 0 {
+		config = cfg[0]
+	}
+	server := New(client, config, "test", discardLogger())
 	ctx := context.Background()
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -477,7 +482,7 @@ func TestMCPFetch(t *testing.T) {
 	})
 
 	t.Run("max_bytes below floor", func(t *testing.T) {
-		_, apiServer := newFakeAPI(t)
+		api, apiServer := newFakeAPI(t)
 		session := newTestSession(t, newTestClient(t, apiServer.URL))
 
 		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page", "max_bytes": 1999})
@@ -486,6 +491,9 @@ func TestMCPFetch(t *testing.T) {
 		}
 		if text := toolText(t, res); !strings.Contains(text, "max_bytes must be at least 2000") {
 			t.Errorf("error text = %q", text)
+		}
+		if got := api.fetchCalls.Load(); got != 0 {
+			t.Errorf("fetch called %d times, want 0", got)
 		}
 	})
 
@@ -749,6 +757,78 @@ func TestMCPFetchBatch(t *testing.T) {
 		}
 		if len(text) > 4000 {
 			t.Errorf("fetch text is %d bytes, over the 4000-byte budget", len(text))
+		}
+	})
+}
+
+// newBlockingAPI starts a fake DeepSeek API whose fetch requests block until
+// the client gives up, so a timeout can be observed deterministically. The
+// body is drained first: only then does the server watch the connection for
+// the client closing it.
+func newBlockingAPI(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newTimeoutClient returns a client that talks to baseURL with its own
+// per-attempt timeout.
+func newTimeoutClient(t *testing.T, baseURL string, timeout time.Duration) *deepseek.Client {
+	t.Helper()
+	client, err := deepseek.New(deepseek.Options{
+		APIKey:      "test-key",
+		BaseURL:     baseURL,
+		Timeout:     timeout,
+		MaxAttempts: 1,
+		UserAgent:   "test",
+	})
+	if err != nil {
+		t.Fatalf("deepseek.New: %v", err)
+	}
+	return client
+}
+
+func TestMCPFetchTimeouts(t *testing.T) {
+	t.Run("call deadline", func(t *testing.T) {
+		apiServer := newBlockingAPI(t)
+		cfg := DefaultConfig()
+		cfg.FetchDeadline = 100 * time.Millisecond
+		session := newTestSession(t, newTimeoutClient(t, apiServer.URL, 5*time.Second), cfg)
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page"})
+		if !res.IsError {
+			t.Fatal("expected a tool error when the call deadline elapses")
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"deepseek_fetch did not finish within", "DEEPSEEK_FETCH_DEADLINE_SECONDS"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("error text missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("client per-attempt timeout", func(t *testing.T) {
+		apiServer := newBlockingAPI(t)
+		cfg := DefaultConfig()
+		cfg.FetchDeadline = 5 * time.Second
+		session := newTestSession(t, newTimeoutClient(t, apiServer.URL, 100*time.Millisecond), cfg)
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page"})
+		if !res.IsError {
+			t.Fatal("expected a tool error when the client timeout elapses")
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"deepseek_fetch failed: ", "timed out", "DEEPSEEK_TIMEOUT_SECONDS"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("error text missing %q:\n%s", want, text)
+			}
+		}
+		if strings.Contains(text, "did not finish within") {
+			t.Errorf("client timeout took the call-deadline branch:\n%s", text)
 		}
 	})
 }

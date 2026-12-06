@@ -18,7 +18,7 @@ func TestRenderPassages(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderPassages(v, "https://a.example", "", "install", 3, 18000, CacheFresh)
+	text, err := renderPassages(v, "https://a.example", "", "", "install", 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages: %v", err)
 	}
@@ -38,7 +38,7 @@ func TestRenderPassages(t *testing.T) {
 		t.Errorf("rendered passages is %d bytes, over the 18000-byte budget", len(text))
 	}
 
-	none, err := renderPassages(v, "https://a.example", "", "nothinghere", 3, 18000, CacheFresh)
+	none, err := renderPassages(v, "https://a.example", "", "", "nothinghere", 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages(no match): %v", err)
 	}
@@ -54,7 +54,7 @@ func TestRenderPassagesSectionFooter(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderPassages(part, "https://a.example", "", "install", 3, 18000, CacheFresh)
+	text, err := renderPassages(part, "https://a.example", "", "", "install", 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestRenderPassagesBudgetTooSmall(t *testing.T) {
 	}
 
 	for budget := 1; budget <= 800; budget++ {
-		text, err := renderPassages(v, "https://a.example", "", "install", 3, budget, CacheFresh)
+		text, err := renderPassages(v, "https://a.example", "", "", "install", 3, budget, CacheFresh)
 		if err == nil {
 			if len(text) > budget {
 				t.Fatalf("budget %d: output is %d bytes", budget, len(text))
@@ -99,7 +99,7 @@ func TestRenderPassagesBudgetTooSmall(t *testing.T) {
 		if tooSmall.Need <= budget {
 			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
 		}
-		retry, err := renderPassages(v, "https://a.example", "", "install", 3, tooSmall.Need, CacheFresh)
+		retry, err := renderPassages(v, "https://a.example", "", "", "install", 3, tooSmall.Need, CacheFresh)
 		if err != nil {
 			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 		}
@@ -120,7 +120,7 @@ func TestRenderPassagesCapsQuestionEcho(t *testing.T) {
 	}
 
 	question := strings.Repeat("install ", 125) // 1000 bytes
-	text, err := renderPassages(v, "https://a.example", "", question, 3, 18000, CacheFresh)
+	text, err := renderPassages(v, "https://a.example", "", "", question, 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestRenderPassagesShrinksPassageCount(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("budget %d", tt.budget), func(t *testing.T) {
-			text, err := renderPassages(v, "https://a.example", "", "install", 5, tt.budget, CacheFresh)
+			text, err := renderPassages(v, "https://a.example", "", "", "install", 5, tt.budget, CacheFresh)
 			if err != nil {
 				t.Fatalf("renderPassages: %v", err)
 			}
@@ -208,7 +208,7 @@ func TestRenderPassagesShrinksPassageCount(t *testing.T) {
 	// A multi-hit layout below the passage minimum reports Need; a retry at
 	// Need must show one passage within that budget.
 	const tight = 400
-	text, err := renderPassages(v, "https://a.example", "", "install", 5, tight, CacheFresh)
+	text, err := renderPassages(v, "https://a.example", "", "", "install", 5, tight, CacheFresh)
 	if err == nil {
 		t.Fatalf("budget %d rendered %d bytes, want a BudgetTooSmallError", tight, len(text))
 	}
@@ -222,7 +222,7 @@ func TestRenderPassagesShrinksPassageCount(t *testing.T) {
 	if tooSmall.Need <= tight {
 		t.Fatalf("Need = %d, want more than the budget %d", tooSmall.Need, tight)
 	}
-	retry, err := renderPassages(v, "https://a.example", "", "install", 5, tooSmall.Need, CacheFresh)
+	retry, err := renderPassages(v, "https://a.example", "", "", "install", 5, tooSmall.Need, CacheFresh)
 	if err != nil {
 		t.Fatalf("retry at Need %d: %v", tooSmall.Need, err)
 	}
@@ -252,7 +252,7 @@ func TestRenderPassagesHardCutBounded(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderPassages(v, "https://a.example", "", "needle", 5, 18000, CacheFresh)
+	text, err := renderPassages(v, "https://a.example", "", "", "needle", 5, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestRenderPassagesClipsLongHeadingPath(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	out, err := renderPassages(v, "https://a.example", "", "needle", 3, 18000, CacheFresh)
+	out, err := renderPassages(v, "https://a.example", "", "", "needle", 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderPassages: %v", err)
 	}

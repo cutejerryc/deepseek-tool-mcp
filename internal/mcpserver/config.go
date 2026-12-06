@@ -78,7 +78,11 @@ func LoadConfig(getenv func(string) string, logger *log.Logger) (Config, error) 
 	cfg.SummaryMaxInputBytes = positiveInt(logger, getenv, "DEEPSEEK_SUMMARY_MAX_INPUT_BYTES", def.SummaryMaxInputBytes)
 
 	if dir := strings.TrimSpace(getenv("DEEPSEEK_CACHE_DIR")); dir != "" {
-		cfg.CacheDir = dir
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			return Config{}, fmt.Errorf("resolve DEEPSEEK_CACHE_DIR: %w", err)
+		}
+		cfg.CacheDir = abs
 	} else if cfg.CacheDir == "" {
 		_, err := os.UserCacheDir()
 		if err == nil {

@@ -44,6 +44,9 @@ func main() {
 	if err != nil {
 		logger.Fatalf("invalid configuration: %v", err)
 	}
+	if err := mcpserver.CleanupSaved(cfg.CacheDir, cfg.SavedTTL); err != nil {
+		logger.Printf("cleanup saved files: %v", err)
+	}
 
 	client, err := deepseek.New(deepseek.Options{
 		APIKey:      apiKey,

@@ -20,7 +20,7 @@ func documentView(doc *markdown.Doc) view {
 
 func TestRenderContentWholeDocumentHasNoFooter(t *testing.T) {
 	doc := markdown.Parse("T", "hello\n\nworld\n")
-	text, err := renderContent(documentView(doc), "https://a.example", "", 0, 2000, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 	md := "# One\n\n" + strings.Repeat("a", 300) + "\n\n# Two\n\n" + strings.Repeat("b", 300) + "\n"
 	doc := markdown.Parse("", md)
 
-	first, err := renderContent(documentView(doc), "https://a.example", "", 0, 600, CacheFresh)
+	first, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 600, CacheFresh)
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 		t.Errorf("first page is %d bytes, over the 600-byte budget", len(first))
 	}
 
-	later, err := renderContent(documentView(doc), "https://a.example", "", 315, 600, CacheHit)
+	later, err := renderContent(documentView(doc), "https://a.example", "", "", 315, 600, CacheHit)
 	if err != nil {
 		t.Fatalf("later page: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestRenderContentFirstPageHasOutlineAndNext(t *testing.T) {
 func TestRenderContentFirstPageWithoutHeadingOffersQuestion(t *testing.T) {
 	doc := markdown.Parse("", strings.Repeat("x", 5000))
 
-	first, err := renderContent(documentView(doc), "https://a.example", "", 0, 2000, CacheFresh)
+	first, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestRenderContentFirstPageWithoutHeadingOffersQuestion(t *testing.T) {
 	}
 
 	// The continuation page has no first-page hints.
-	later, err := renderContent(documentView(doc), "https://a.example", "", 1800, 2000, CacheFresh)
+	later, err := renderContent(documentView(doc), "https://a.example", "", "", 1800, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("later page: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestRenderContentOffsetAtEnd(t *testing.T) {
 	md := "# One\n\n" + strings.Repeat("a", 300) + "\n\n# Two\n\n" + strings.Repeat("b", 300) + "\n"
 	doc := markdown.Parse("", md)
 
-	text, err := renderContent(documentView(doc), "https://a.example", "", doc.ContentEnd(), 600, CacheHit)
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", doc.ContentEnd(), 600, CacheHit)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestRenderContentSection(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	short, err := renderContent(part, "https://a.example", "", 0, 18000, CacheFresh)
+	short, err := renderContent(part, "https://a.example", "", "", 0, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("short section: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestRenderContentSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveView(long): %v", err)
 	}
-	text, err := renderContent(part, "https://a.example", "", 0, 1500, CacheFresh)
+	text, err := renderContent(part, "https://a.example", "", "", 0, 1500, CacheFresh)
 	if err != nil {
 		t.Fatalf("long section: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestRenderContentSection(t *testing.T) {
 
 	// A continuation offset is absolute: the page starts there, not at the
 	// section start.
-	cont, err := renderContent(part, "https://a.example", "", next, 1500, CacheFresh)
+	cont, err := renderContent(part, "https://a.example", "", "", next, 1500, CacheFresh)
 	if err != nil {
 		t.Fatalf("long section continuation: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestRenderContentSectionContinuationQuotesPathVerbatim(t *testing.T) {
 		t.Fatalf("view section = %q, want %q", part.section, heading)
 	}
 
-	text, err := renderContent(part, "https://a.example", "", 0, 600, CacheFresh)
+	text, err := renderContent(part, "https://a.example", "", "", 0, 600, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestRenderContentSectionOffsetOutside(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderContent(part, "https://a.example", "", part.to+10, 1500, CacheFresh)
+	text, err := renderContent(part, "https://a.example", "", "", part.to+10, 1500, CacheFresh)
 	if err == nil {
 		t.Fatalf("renderContent returned %q, want an error", text)
 	}
@@ -243,7 +243,7 @@ func TestRenderContentOffsetInsideFinalRune(t *testing.T) {
 	// Offset 2 falls inside the three-byte 字, whose next boundary is the
 	// content end: nothing is left to read.
 	doc := markdown.Parse("", "a字")
-	text, err := renderContent(documentView(doc), "https://a.example", "", 2, 2000, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 2, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestRenderContentOffsetInsideFinalRune(t *testing.T) {
 
 func TestRenderContentBudgetTooSmall(t *testing.T) {
 	doc := markdown.Parse(strings.Repeat("T", 300), "hello")
-	text, err := renderContent(documentView(doc), "https://a.example", "", 0, 200, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 200, CacheFresh)
 	if err == nil {
 		t.Fatalf("renderContent returned %q, want an error", text)
 	}
@@ -287,7 +287,7 @@ func TestRenderContentWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 				if pages > 100 {
 					t.Fatalf("offset %d: more than 100 pages", offset)
 				}
-				text, err := renderContent(documentView(doc), "https://a.example", "", offset, budget, CacheFresh)
+				text, err := renderContent(documentView(doc), "https://a.example", "", "", offset, budget, CacheFresh)
 				if err != nil {
 					t.Fatalf("offset %d: %v", offset, err)
 				}
@@ -358,7 +358,7 @@ func TestRenderContentSectionWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 				if pages > 100 {
 					t.Fatalf("offset %d: more than 100 pages", offset)
 				}
-				text, err := renderContent(part, url, "", offset, budget, CacheFresh)
+				text, err := renderContent(part, url, "", "", offset, budget, CacheFresh)
 				if err != nil {
 					t.Fatalf("offset %d: %v", offset, err)
 				}
@@ -440,7 +440,7 @@ func checkSectionNeedIsEnough(t *testing.T, part view, offset, maxBudget int) {
 	t.Helper()
 	const url = "https://a.example"
 	for budget := 1; budget <= maxBudget; budget++ {
-		text, err := renderContent(part, url, "", offset, budget, CacheFresh)
+		text, err := renderContent(part, url, "", "", offset, budget, CacheFresh)
 		if err == nil {
 			if len(text) > budget {
 				t.Fatalf("budget %d: page is %d bytes", budget, len(text))
@@ -463,7 +463,7 @@ func checkSectionNeedIsEnough(t *testing.T, part view, offset, maxBudget int) {
 		if tooSmall.Need <= budget {
 			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
 		}
-		retry, err := renderContent(part, url, "", offset, tooSmall.Need, CacheFresh)
+		retry, err := renderContent(part, url, "", "", offset, tooSmall.Need, CacheFresh)
 		if err != nil {
 			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 		}
@@ -486,7 +486,7 @@ func TestRenderContentCapsTitleLine(t *testing.T) {
 	title := strings.Repeat("a", 299) + strings.Repeat("题", 10)
 	doc := markdown.Parse(title, "body\n")
 
-	text, err := renderContent(documentView(doc), "https://a.example", "", 0, 2000, CacheFresh)
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}
@@ -538,7 +538,7 @@ func checkNeedIsEnough(t *testing.T, doc *markdown.Doc, offset, maxBudget int) {
 	const url = "https://a.example"
 	total := doc.ContentEnd()
 	for budget := 1; budget <= maxBudget; budget++ {
-		text, err := renderContent(documentView(doc), url, "", offset, budget, CacheFresh)
+		text, err := renderContent(documentView(doc), url, "", "", offset, budget, CacheFresh)
 		if err == nil {
 			if len(text) > budget {
 				t.Fatalf("budget %d: page is %d bytes", budget, len(text))
@@ -558,7 +558,7 @@ func checkNeedIsEnough(t *testing.T, doc *markdown.Doc, offset, maxBudget int) {
 		if tooSmall.Need <= budget {
 			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
 		}
-		retry, err := renderContent(documentView(doc), url, "", offset, tooSmall.Need, CacheFresh)
+		retry, err := renderContent(documentView(doc), url, "", "", offset, tooSmall.Need, CacheFresh)
 		if err != nil {
 			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 		}
@@ -612,7 +612,7 @@ func mustAtoi(t *testing.T, s string) int {
 
 func TestRenderOutline(t *testing.T) {
 	md := "# A\n\ntext\n\n## B\n\nmore\n\n# C\n\nx\n"
-	text, err := renderOutline(documentView(markdown.Parse("T", md)), "https://a.example", "", 18000, CacheFresh)
+	text, err := renderOutline(documentView(markdown.Parse("T", md)), "https://a.example", "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -639,7 +639,7 @@ func TestRenderOutlineSection(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderOutline(part, "https://a.example", "", 18000, CacheFresh)
+	text, err := renderOutline(part, "https://a.example", "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -668,7 +668,7 @@ func TestRenderOutlineTruncatesKeepingFooter(t *testing.T) {
 	}
 	doc := markdown.Parse("", md.String())
 
-	text, err := renderOutline(documentView(doc), "https://a.example", "", 300, CacheFresh)
+	text, err := renderOutline(documentView(doc), "https://a.example", "", "", 300, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -701,7 +701,7 @@ func TestRenderOutlineBudgetTooSmall(t *testing.T) {
 		fmt.Fprintf(&md, "## H%d\n\n", i)
 	}
 	doc := markdown.Parse("", md.String())
-	text, err := renderOutline(documentView(doc), "https://a.example", "", 120, CacheFresh)
+	text, err := renderOutline(documentView(doc), "https://a.example", "", "", 120, CacheFresh)
 	if err == nil {
 		t.Fatalf("renderOutline returned %q, want an error", text)
 	}
@@ -715,7 +715,7 @@ func TestRenderOutlineBudgetTooSmall(t *testing.T) {
 	if tooSmall.Need <= tooSmall.Budget {
 		t.Errorf("BudgetTooSmallError.Need = %d, want more than the budget %d", tooSmall.Need, tooSmall.Budget)
 	}
-	retry, err := renderOutline(documentView(doc), "https://a.example", "", tooSmall.Need, CacheFresh)
+	retry, err := renderOutline(documentView(doc), "https://a.example", "", "", tooSmall.Need, CacheFresh)
 	if err != nil {
 		t.Fatalf("retry at Need %d: %v", tooSmall.Need, err)
 	}
@@ -731,7 +731,7 @@ func TestRenderOutlineTruncatesBlocks(t *testing.T) {
 	}
 	doc := markdown.Parse("", md.String())
 
-	text, err := renderOutline(documentView(doc), "https://a.example", "", 300, CacheFresh)
+	text, err := renderOutline(documentView(doc), "https://a.example", "", "", 300, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestRenderOutlineSuggestsSectionVerbatim(t *testing.T) {
 	const heading = `Using "go run"`
 	doc := markdown.Parse("", "## "+heading+"\n\nbody\n")
 
-	text, err := renderOutline(documentView(doc), "https://a.example", "", 18000, CacheFresh)
+	text, err := renderOutline(documentView(doc), "https://a.example", "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -779,7 +779,7 @@ func TestSnapForwardNegative(t *testing.T) {
 }
 
 func TestRenderOutlineWithoutHeadings(t *testing.T) {
-	text, err := renderOutline(documentView(markdown.Parse("", "para one\n\npara two\n\n")), "https://a.example", "", 18000, CacheFresh)
+	text, err := renderOutline(documentView(markdown.Parse("", "para one\n\npara two\n\n")), "https://a.example", "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -811,16 +811,16 @@ func TestRenderHeadersCapLongURL(t *testing.T) {
 		render func(budget int) (string, error)
 	}{
 		{"content", 4000, func(budget int) (string, error) {
-			return renderContent(v, url, "", 0, budget, CacheFresh)
+			return renderContent(v, url, "", "", 0, budget, CacheFresh)
 		}},
 		{"outline", 4000, func(budget int) (string, error) {
-			return renderOutline(v, url, "", budget, CacheFresh)
+			return renderOutline(v, url, "", "", budget, CacheFresh)
 		}},
 		{"passages", 4000, func(budget int) (string, error) {
-			return renderPassages(v, url, "", "install", 3, budget, CacheFresh)
+			return renderPassages(v, url, "", "", "install", 3, budget, CacheFresh)
 		}},
 		{"summary", 3000, func(budget int) (string, error) {
-			return renderSummary(context.Background(), v, url, "", "", budget, CacheFresh, nil)
+			return renderSummary(context.Background(), v, url, "", "", "", budget, CacheFresh, nil)
 		}},
 	}
 	for _, tt := range tests {
@@ -855,6 +855,45 @@ func TestRenderHeadersCapLongURL(t *testing.T) {
 	}
 }
 
+func TestRenderExtraHeaderLine(t *testing.T) {
+	doc := markdown.Parse("T", "# One\n\ninstall go first\n\n## Two\n\nrun the server\n")
+	v := documentView(doc)
+	const extra = "Saved: /tmp/0123456789abcdef.md (44 bytes, 4 lines). Read or grep it with local tools for the complete text."
+
+	tests := []struct {
+		name   string
+		budget int
+		render func(extra string, budget int) (string, error)
+	}{
+		{"content", 4000, func(extra string, budget int) (string, error) {
+			return renderContent(v, "https://a.example", "", extra, 0, budget, CacheFresh)
+		}},
+		{"outline", 4000, func(extra string, budget int) (string, error) {
+			return renderOutline(v, "https://a.example", "", extra, budget, CacheFresh)
+		}},
+		{"passages", 4000, func(extra string, budget int) (string, error) {
+			return renderPassages(v, "https://a.example", "", extra, "install", 3, budget, CacheFresh)
+		}},
+		{"summary", 3000, func(extra string, budget int) (string, error) {
+			return renderSummary(context.Background(), v, "https://a.example", "", extra, "", budget, CacheFresh, nil)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := tt.render(extra, tt.budget)
+			if err != nil {
+				t.Fatalf("%s: %v", tt.name, err)
+			}
+			if !strings.Contains(out, "\n"+extra) {
+				t.Errorf("%s output is missing the extra header line:\n%s", tt.name, out)
+			}
+			if len(out) > tt.budget {
+				t.Errorf("%s output is %d bytes, over the %d-byte budget", tt.name, len(out), tt.budget)
+			}
+		})
+	}
+}
+
 func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 	const url = "https://a.example"
 	heading := strings.Repeat("h", 1000) // longer than suggestPathMax
@@ -862,7 +901,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 	doc := markdown.Parse("", md)
 	v := documentView(doc)
 
-	first, err := renderContent(v, url, "", 0, 2000, CacheFresh)
+	first, err := renderContent(v, url, "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("content first page: %v", err)
 	}
@@ -879,7 +918,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveView: %v", err)
 	}
-	section, err := renderContent(part, url, "", 0, 2000, CacheFresh)
+	section, err := renderContent(part, url, "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("section page: %v", err)
 	}
@@ -906,7 +945,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 		t.Errorf("Section line is %d bytes, want at most %d", len(sectionLine), max)
 	}
 
-	outline, err := renderOutline(v, url, "", 18000, CacheFresh)
+	outline, err := renderOutline(v, url, "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("outline: %v", err)
 	}
@@ -917,7 +956,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 		t.Errorf("outline footer is not the heading-less form:\n%s", outline)
 	}
 
-	passages, err := renderPassages(v, url, "", "needle", 3, 18000, CacheFresh)
+	passages, err := renderPassages(v, url, "", "", "needle", 3, 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("passages: %v", err)
 	}
@@ -925,7 +964,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 		t.Errorf("passages suggest an unsuggestable section:\n%s", passages)
 	}
 
-	summary, err := renderSummary(context.Background(), v, url, "", "", 3000, CacheFresh, nil)
+	summary, err := renderSummary(context.Background(), v, url, "", "", "", 3000, CacheFresh, nil)
 	if err != nil {
 		t.Fatalf("summary: %v", err)
 	}
@@ -937,7 +976,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 func TestRenderOutlineClipsLongHeading(t *testing.T) {
 	heading := strings.Repeat("g", 1000)
 	md := "## " + heading + "\n\nbody\n\n## Short\n\nmore\n"
-	out, err := renderOutline(documentView(markdown.Parse("", md)), "https://a.example", "", 18000, CacheFresh)
+	out, err := renderOutline(documentView(markdown.Parse("", md)), "https://a.example", "", "", 18000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderOutline: %v", err)
 	}
@@ -961,7 +1000,7 @@ func TestRenderContentFirstPageClipsCompactOutline(t *testing.T) {
 	md := "## " + heading + "\n\nbody\n\n## Second\n\n" + strings.Repeat("x", 3000) + "\n"
 	doc := markdown.Parse("", md)
 
-	out, err := renderContent(documentView(doc), "https://a.example", "", 0, 2000, CacheFresh)
+	out, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 2000, CacheFresh)
 	if err != nil {
 		t.Fatalf("renderContent: %v", err)
 	}

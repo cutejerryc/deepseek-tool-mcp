@@ -105,22 +105,23 @@ func (v view) blocks() []markdown.Block {
 
 // renderDocument renders the view of doc selected by opts.mode and
 // opts.section. A non-empty label prefixes the title line so entries of a
-// batch can be told apart. The context is not used yet; later modes need it
-// for model calls.
-func renderDocument(ctx context.Context, doc *markdown.Doc, url, label string, opts fetchOptions, status CacheStatus) (string, error) {
+// batch can be told apart. A non-empty extra is an additional header line,
+// such as the path of the saved file. The context is not used yet; later modes
+// need it for model calls.
+func renderDocument(ctx context.Context, doc *markdown.Doc, url, label, extra string, opts fetchOptions, status CacheStatus) (string, error) {
 	v, err := resolveView(doc, opts.section)
 	if err != nil {
 		return "", err
 	}
 	switch opts.mode {
 	case modeOutline:
-		return renderOutline(v, url, label, opts.budget, status)
+		return renderOutline(v, url, label, extra, opts.budget, status)
 	case modePassages:
-		return renderPassages(v, url, label, opts.question, opts.topk, opts.budget, status)
+		return renderPassages(v, url, label, extra, opts.question, opts.topk, opts.budget, status)
 	case modeSummary:
-		return renderSummary(ctx, v, url, label, opts.question, opts.budget, status, nil)
+		return renderSummary(ctx, v, url, label, extra, opts.question, opts.budget, status, nil)
 	default:
-		return renderContent(v, url, label, opts.offset, opts.budget, status)
+		return renderContent(v, url, label, extra, opts.offset, opts.budget, status)
 	}
 }
 
@@ -168,7 +169,7 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		if failed[0] {
 			return "", toolFailure(fetchToolName, items[0].err)
 		}
-		return renderDocument(ctx, items[0].doc, items[0].url, "", opts, items[0].status)
+		return renderDocument(ctx, items[0].doc, items[0].url, "", items[0].extra, opts, items[0].status)
 	}
 
 	texts := make([]string, len(items))
@@ -191,7 +192,7 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		for _, i := range pending {
 			itemOpts := opts
 			itemOpts.budget = share
-			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], itemOpts, items[i].status)
+			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], items[i].extra, itemOpts, items[i].status)
 			if err != nil {
 				var tooSmall *BudgetTooSmallError
 				if !errors.As(err, &tooSmall) {
@@ -234,7 +235,7 @@ func failureEntry(label, url, text string) string {
 // renderOutline renders the headings in v with section byte ranges, sizes and
 // line numbers. A view without headings lists the openings of its blocks
 // instead. The result never exceeds budget bytes.
-func renderOutline(v view, url, label string, budget int, status CacheStatus) (string, error) {
+func renderOutline(v view, url, label, extra string, budget int, status CacheStatus) (string, error) {
 	sections := v.sections()
 	var lines []string
 	var starts []int
@@ -259,7 +260,7 @@ func renderOutline(v view, url, label string, budget int, status CacheStatus) (s
 		}
 	}
 
-	header := outlineHeader(v, url, label, len(sections), status)
+	header := outlineHeader(v, url, label, extra, len(sections), status)
 	if len(sections) == 0 {
 		header += "\n\n" + outlineNoHeadings
 	}
@@ -337,12 +338,13 @@ func renderOutline(v view, url, label string, budget int, status CacheStatus) (s
 }
 
 // outlineHeader renders the lines above an outline list.
-func outlineHeader(v view, url, label string, headings int, status CacheStatus) string {
+func outlineHeader(v view, url, label, extra string, headings int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
 	fmt.Fprintf(&b, "Bytes: %d | Lines: %d | Headings: %d", v.doc.ContentEnd(), v.doc.LineCount(), headings)
 	writeRefetchNote(&b, status)
+	writeExtraNote(&b, extra)
 	return b.String()
 }
 
@@ -367,7 +369,7 @@ func outlineBlockOpening(doc *markdown.Doc, block markdown.Block) string {
 // the body between two rules, and a footer that says how to continue. The
 // result never exceeds budget bytes. offset is a byte offset into the
 // document; 0 starts at the beginning of the view.
-func renderContent(v view, url, label string, offset, budget int, status CacheStatus) (string, error) {
+func renderContent(v view, url, label, extra string, offset, budget int, status CacheStatus) (string, error) {
 	doc := v.doc
 	total := doc.ContentEnd()
 
@@ -393,7 +395,7 @@ func renderContent(v view, url, label string, offset, budget int, status CacheSt
 			if total == 0 {
 				body = emptyContent
 			}
-			out := contentHeader(v, url, label, page.Start, page.End, total, status) +
+			out := contentHeader(v, url, label, extra, page.Start, page.End, total, status) +
 				headerBodyRule + body + bodyFooterRule
 			wholeNeed = len(out)
 			if wholeNeed <= budget {
@@ -417,11 +419,11 @@ func renderContent(v view, url, label string, offset, budget int, status CacheSt
 	}
 	minNeed := 0
 	if minOK {
-		minNeed = contentOverhead(v, url, label, minPage, total, status, firstPage) + minBodyLen
+		minNeed = contentOverhead(v, url, label, extra, minPage, total, status, firstPage) + minBodyLen
 	} else {
 		// The offset is not on a character boundary: no page starts there.
 		empty := markdown.Page{Start: offset, End: offset, Next: v.to, Total: total}
-		minNeed = contentOverhead(v, url, label, empty, total, status, firstPage) + 1
+		minNeed = contentOverhead(v, url, label, extra, empty, total, status, firstPage) + 1
 	}
 	// A first page may be cheaper without the footer than any paged one.
 	if wholeNeed >= 0 && wholeNeed < minNeed {
@@ -432,7 +434,7 @@ func renderContent(v view, url, label string, offset, budget int, status CacheSt
 	slot := minBodyBytes(total)
 
 	layout := func(page markdown.Page, line string) (out string, avail, bodyLen int) {
-		out, overhead, bodyLen := buildPage(v, url, label, total, budget, status, line, page, firstPage)
+		out, overhead, bodyLen := buildPage(v, url, label, extra, total, budget, status, line, page, firstPage)
 		return out, budget - overhead, bodyLen
 	}
 
@@ -629,8 +631,8 @@ func minBodyBytes(total int) int {
 // buildPage renders page with its header, footer and, when it fits, outline.
 // It returns the text, the size of everything outside the body and the body
 // length.
-func buildPage(v view, url, label string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page, firstPage bool) (out string, overhead, bodyLen int) {
-	header := contentHeader(v, url, label, page.Start, page.End, total, status)
+func buildPage(v view, url, label, extra string, total, budget int, status CacheStatus, outlineLine string, page markdown.Page, firstPage bool) (out string, overhead, bodyLen int) {
+	header := contentHeader(v, url, label, extra, page.Start, page.End, total, status)
 	footer := contentFooter(v, page, firstPage)
 	outline := ""
 	if outlineLine != "" &&
@@ -657,15 +659,15 @@ func buildPage(v view, url, label string, total, budget int, status CacheStatus,
 
 // contentOverhead returns the byte size of a page's header, rules and footer,
 // without the body and without the optional outline.
-func contentOverhead(v view, url, label string, page markdown.Page, total int, status CacheStatus, firstPage bool) int {
-	return len(contentHeader(v, url, label, page.Start, page.End, total, status)) +
+func contentOverhead(v view, url, label, extra string, page markdown.Page, total int, status CacheStatus, firstPage bool) int {
+	return len(contentHeader(v, url, label, extra, page.Start, page.End, total, status)) +
 		len(headerBodyRule) + len(bodyFooterRule) + len(contentFooter(v, page, firstPage))
 }
 
 // contentHeader renders the lines above the page body, without the outline.
 // The Bytes line always shows absolute document offsets and the percentage of
 // the view's range covered so far.
-func contentHeader(v view, url, label string, start, end, total int, status CacheStatus) string {
+func contentHeader(v view, url, label, extra string, start, end, total int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
@@ -678,7 +680,17 @@ func contentHeader(v view, url, label string, start, end, total int, status Cach
 		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
 	writeRefetchNote(&b, status)
+	writeExtraNote(&b, extra)
 	return b.String()
+}
+
+// writeExtraNote appends an additional header line, such as the path of the
+// saved file. An empty extra adds nothing.
+func writeExtraNote(b *strings.Builder, extra string) {
+	if extra != "" {
+		b.WriteString("\n")
+		b.WriteString(extra)
+	}
 }
 
 // writeRefetchNote appends the note that says why the page was fetched again.

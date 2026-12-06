@@ -31,6 +31,7 @@ const (
 type FetchInput struct {
 	URL      string   `json:"url,omitempty" jsonschema:"Absolute http(s) URL to read (maximum 8192 characters). Give either url or urls."`
 	URLs     []string `json:"urls,omitempty" jsonschema:"Up to 5 URLs fetched in one call. The output budget is split equally between them. Give either url or urls."`
+	Save     *bool    `json:"save,omitempty" jsonschema:"Also write the full Markdown of each page to a local file and return its path. Use local read or grep tools on that file for the complete text."`
 	Offset   *int     `json:"offset,omitempty" jsonschema:"Byte offset to continue from, taken from the previous page's Next line. Default 0. Ignored by mode=outline, mode=passages and mode=summary."`
 	MaxBytes *int     `json:"max_bytes,omitempty" jsonschema:"Shrink this call's output budget in bytes (at least 2000). It cannot raise the configured budget (default 18000)."`
 	MaxChars *int     `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
@@ -59,6 +60,7 @@ type fetchOptions struct {
 	question string
 	topk     int
 	urls     []string
+	save     bool
 }
 
 // batchItem is one URL of a deepseek_fetch call and what its fetch produced.
@@ -67,6 +69,7 @@ type batchItem struct {
 	doc    *markdown.Doc // nil when err is not nil
 	status CacheStatus
 	err    error
+	extra  string // saved-file header line, empty unless save was requested
 }
 
 // parseFetchOptions validates the call's options and fills in the defaults.
@@ -137,6 +140,7 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 		section:  in.Section,
 		question: question,
 		topk:     topk,
+		save:     in.Save != nil && *in.Save,
 	}, nil
 }
 
@@ -207,6 +211,18 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 		if ctx.Err() == context.DeadlineExceeded && anyItemError(items) {
 			logger.Printf("tool=%s error=deadline elapsed=%s", fetchToolName, time.Since(start).Round(time.Millisecond))
 			return nil, nil, fmt.Errorf("deepseek_fetch did not finish within %s (DEEPSEEK_FETCH_DEADLINE_SECONDS); retry this URL alone or raise the deadline", cfg.FetchDeadline)
+		}
+
+		// A requested save writes every fetched document, whatever the mode
+		// and however the item is later rendered. A failed save only changes
+		// that item's header; it is not a tool error.
+		if opts.save {
+			for i := range items {
+				if items[i].err != nil {
+					continue
+				}
+				items[i].extra = saveLine(cfg.CacheDir, items[i].url, items[i].doc.Markdown)
+			}
 		}
 
 		text, err := renderBatch(ctx, items, opts, batch)

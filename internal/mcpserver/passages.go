@@ -21,10 +21,10 @@ const passageNoMatch = "No passage matches the question lexically. Try other wor
 // the best min(topk, matches) passages, fewer when the budget cannot give each
 // at least passageMinBytes; each passage is cut to passageMaxBytes or its share
 // of the budget. The result never exceeds budget bytes.
-func renderPassages(v view, url, label string, question string, topk, budget int, status CacheStatus) (string, error) {
+func renderPassages(v view, url, label, extra string, question string, topk, budget int, status CacheStatus) (string, error) {
 	passages := v.doc.RankPassages(v.from, v.to, question, topk)
 	if len(passages) == 0 {
-		out := passageHeader(v, url, label, question, 0, topk, status) + "\n\n" + passageNoMatch
+		out := passageHeader(v, url, label, extra, question, 0, topk, status) + "\n\n" + passageNoMatch
 		if len(out) > budget {
 			return "", &BudgetTooSmallError{Budget: budget, Need: len(out)}
 		}
@@ -34,7 +34,7 @@ func renderPassages(v view, url, label string, question string, topk, budget int
 	footer := passageFooter(passages[0], topk)
 	// fixed returns the byte size of everything outside the passage texts.
 	fixed := func(n int) int {
-		size := len(passageHeader(v, url, label, question, n, topk, status)) + 2
+		size := len(passageHeader(v, url, label, extra, question, n, topk, status)) + 2
 		for i := 0; i < n; i++ {
 			size += len(passageLabel(passages[i]))
 			if i > 0 {
@@ -60,7 +60,7 @@ func renderPassages(v view, url, label string, question string, topk, budget int
 			continue
 		}
 		var b strings.Builder
-		b.WriteString(passageHeader(v, url, label, question, n, topk, status))
+		b.WriteString(passageHeader(v, url, label, extra, question, n, topk, status))
 		b.WriteString("\n\n")
 		for i, passage := range passages[:n] {
 			if i > 0 {
@@ -80,7 +80,7 @@ func renderPassages(v view, url, label string, question string, topk, budget int
 }
 
 // passageHeader renders the lines above the passage list.
-func passageHeader(v view, url, label, question string, shown, topk int, status CacheStatus) string {
+func passageHeader(v view, url, label, extra, question string, shown, topk int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
@@ -89,6 +89,7 @@ func passageHeader(v view, url, label, question string, shown, topk int, status 
 		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
 	writeRefetchNote(&b, status)
+	writeExtraNote(&b, extra)
 	return b.String()
 }
 

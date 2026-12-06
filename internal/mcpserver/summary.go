@@ -25,7 +25,7 @@ type summarizer interface {
 // compact outline and the passages that match question. The result never
 // exceeds min(budget, summaryMaxBytes) bytes. The header and the footer come
 // first, then the matching passages, the lead and, last, the outline.
-func renderSummary(ctx context.Context, v view, url, label string, question string, budget int, status CacheStatus, sum summarizer) (string, error) {
+func renderSummary(ctx context.Context, v view, url, label, extra string, question string, budget int, status CacheStatus, sum summarizer) (string, error) {
 	if budget > summaryMaxBytes {
 		budget = summaryMaxBytes
 	}
@@ -46,8 +46,8 @@ func renderSummary(ctx context.Context, v view, url, label string, question stri
 	// them no summary exists. The header grows with the extracted byte count,
 	// so reserving its widest form keeps the parts below from pushing the
 	// result over the budget.
-	widestHeader := len(summaryHeader(v, url, label, total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
-	need := len(summaryHeader(v, url, label, total, 0, status)) + len("\n\n") + len(minFooter)
+	widestHeader := len(summaryHeader(v, url, label, extra, total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
+	need := len(summaryHeader(v, url, label, extra, total, 0, status)) + len("\n\n") + len(minFooter)
 	if budget < need {
 		return "", &BudgetTooSmallError{Budget: budget, Need: need}
 	}
@@ -113,7 +113,7 @@ func renderSummary(ctx context.Context, v view, url, label string, question stri
 	}
 
 	var b strings.Builder
-	b.WriteString(summaryHeader(v, url, label, total, extracted, status))
+	b.WriteString(summaryHeader(v, url, label, extra, total, extracted, status))
 	for _, part := range []string{lead, outline, matches} {
 		if part != "" {
 			b.WriteString("\n\n")
@@ -126,7 +126,7 @@ func renderSummary(ctx context.Context, v view, url, label string, question stri
 }
 
 // summaryHeader renders the lines above a summary.
-func summaryHeader(v view, url, label string, total, extracted int, status CacheStatus) string {
+func summaryHeader(v view, url, label, extra string, total, extracted int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
@@ -136,6 +136,7 @@ func summaryHeader(v view, url, label string, total, extracted int, status Cache
 	}
 	fmt.Fprintf(&b, "\nSummary (extractive, %d bytes)", extracted)
 	writeRefetchNote(&b, status)
+	writeExtraNote(&b, extra)
 	return b.String()
 }
 

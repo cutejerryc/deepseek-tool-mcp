@@ -91,6 +91,24 @@ func TestLoadConfig(t *testing.T) {
 		}
 	})
 
+	t.Run("relative cache dir becomes absolute", func(t *testing.T) {
+		cfg, err := LoadConfig(func(k string) string {
+			if k == "DEEPSEEK_CACHE_DIR" {
+				return filepath.Join("relative", "cache")
+			}
+			return ""
+		}, discardLogger())
+		if err != nil {
+			t.Fatalf("LoadConfig: %v", err)
+		}
+		if !filepath.IsAbs(cfg.CacheDir) {
+			t.Errorf("CacheDir = %q, want an absolute path", cfg.CacheDir)
+		}
+		if base := filepath.Base(cfg.CacheDir); base != "cache" {
+			t.Errorf("CacheDir = %q, want base name cache", cfg.CacheDir)
+		}
+	})
+
 	t.Run("lower clamp", func(t *testing.T) {
 		cfg, err := LoadConfig(func(k string) string {
 			if k == "DEEPSEEK_MAX_OUTPUT_BYTES" {
