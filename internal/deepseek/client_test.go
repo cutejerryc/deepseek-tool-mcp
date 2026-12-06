@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -258,6 +259,97 @@ func TestFetch(t *testing.T) {
 	}
 	if resp.Title != "Page" || resp.Content != "# Hello\n\nworld" {
 		t.Errorf("response = %+v", resp)
+	}
+}
+
+func TestChat(t *testing.T) {
+	var gotAuth string
+	var gotBody ChatRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if r.URL.Path != ChatPath {
+			t.Errorf("path = %s, want %s", r.URL.Path, ChatPath)
+		}
+		gotAuth = r.Header.Get("Authorization")
+
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"A summary."},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":11,"completion_tokens":3,"total_tokens":14}}`)
+	}))
+	defer srv.Close()
+
+	want := ChatRequest{
+		Model: "deepseek-flash", Messages: []ChatMessage{{Role: "user", Content: "hi"}},
+		MaxTokens: 600, Thinking: &Thinking{Type: "disabled"},
+	}
+
+	client := testClient(t, srv.URL)
+	resp, err := client.Chat(context.Background(), want)
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+
+	if gotAuth != "Bearer test-key" {
+		t.Errorf("Authorization = %q, want Bearer test-key", gotAuth)
+	}
+	if !reflect.DeepEqual(gotBody, want) {
+		t.Errorf("request body = %+v, want %+v", gotBody, want)
+	}
+
+	if len(resp.Choices) != 1 {
+		t.Fatalf("len(choices) = %d, want 1", len(resp.Choices))
+	}
+	if resp.Choices[0].Message.Role != "assistant" || resp.Choices[0].Message.Content != "A summary." {
+		t.Errorf("choice message = %+v", resp.Choices[0].Message)
+	}
+	if resp.Choices[0].FinishReason != "stop" {
+		t.Errorf("finish_reason = %q, want stop", resp.Choices[0].FinishReason)
+	}
+	if resp.Usage.PromptTokens != 11 || resp.Usage.CompletionTokens != 3 || resp.Usage.TotalTokens != 14 {
+		t.Errorf("usage = %+v", resp.Usage)
+	}
+}
+
+func TestChatRetriesRateLimit(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"error":{"message":"slow down"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`)
+	}))
+	defer srv.Close()
+
+	client := testClient(t, srv.URL)
+	var delays []time.Duration
+	client.sleep = func(_ context.Context, d time.Duration) error {
+		delays = append(delays, d)
+		return nil
+	}
+
+	resp, err := client.Chat(context.Background(), ChatRequest{
+		Model: "deepseek-flash", Messages: []ChatMessage{{Role: "user", Content: "q"}},
+	})
+	if err != nil {
+		t.Fatalf("Chat: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Errorf("calls = %d, want 2", calls.Load())
+	}
+	if len(delays) != 1 || delays[0] != time.Second {
+		t.Errorf("delays = %v, want [1s] from Retry-After", delays)
+	}
+	if len(resp.Choices) != 1 || resp.Choices[0].Message.Content != "ok" {
+		t.Errorf("choices = %+v", resp.Choices)
 	}
 }
 

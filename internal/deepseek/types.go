@@ -15,6 +15,8 @@ const (
 	SearchPath = "/v1/tools/search"
 	// FetchPath is the standalone page fetch endpoint.
 	FetchPath = "/v1/tools/fetch"
+	// ChatPath is the chat completions endpoint.
+	ChatPath = "/chat/completions"
 )
 
 // SearchRequest mirrors POST /v1/tools/search.
@@ -49,6 +51,39 @@ type SearchResult struct {
 type FetchResponse struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
+}
+
+// ChatMessage is one message in a chat completion request or response.
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// Thinking controls whether the model reasons before answering.
+// Type is "enabled" or "disabled"; omitting the whole object keeps thinking enabled.
+type Thinking struct {
+	Type string `json:"type"`
+}
+
+// ChatRequest mirrors POST /chat/completions.
+type ChatRequest struct {
+	Model     string        `json:"model"`
+	Messages  []ChatMessage `json:"messages"`
+	MaxTokens int           `json:"max_tokens,omitempty"`
+	Thinking  *Thinking     `json:"thinking,omitempty"`
+}
+
+// ChatResponse is the response body of POST /chat/completions.
+type ChatResponse struct {
+	Choices []struct {
+		Message      ChatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	} `json:"usage"`
 }
 
 // APIError describes a non-2xx response from the DeepSeek API.

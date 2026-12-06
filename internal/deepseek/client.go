@@ -135,6 +135,15 @@ func (c *Client) Fetch(ctx context.Context, rawURL string) (*FetchResponse, erro
 	return &out, nil
 }
 
+// Chat calls POST /chat/completions.
+func (c *Client) Chat(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
+	var out ChatResponse
+	if err := c.post(ctx, ChatPath, req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) post(ctx context.Context, path string, payload any, out any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
