@@ -191,6 +191,22 @@ func TestParseURLList(t *testing.T) {
 			want: []string{"https://A.example/x"},
 		},
 		{
+			name: "exactly five urls",
+			in: FetchInput{URLs: []string{
+				"https://a.example", "https://b.example", "https://c.example",
+				"https://d.example", "https://e.example",
+			}},
+			want: []string{
+				"https://a.example", "https://b.example", "https://c.example",
+				"https://d.example", "https://e.example",
+			},
+		},
+		{
+			name: "entries are trimmed",
+			in:   FetchInput{URLs: []string{"https://a.example", " https://b.example "}},
+			want: []string{"https://a.example", "https://b.example"},
+		},
+		{
 			name:    "neither",
 			in:      FetchInput{},
 			wantErr: []string{"give url or urls"},
@@ -210,6 +226,16 @@ func TestParseURLList(t *testing.T) {
 			in: FetchInput{URLs: []string{
 				"https://a.example", "https://b.example", "https://c.example",
 				"https://d.example", "https://e.example", "https://f.example",
+			}},
+			wantErr: []string{"urls accepts at most 5 URLs"},
+		},
+		{
+			// The cap applies before deduplication, so six raw entries that
+			// normalize to five URLs are still rejected.
+			name: "six urls with a duplicate",
+			in: FetchInput{URLs: []string{
+				"https://a.example", "https://b.example", "https://c.example",
+				"https://d.example", "https://e.example", "https://a.example#frag",
 			}},
 			wantErr: []string{"urls accepts at most 5 URLs"},
 		},

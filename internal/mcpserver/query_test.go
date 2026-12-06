@@ -248,6 +248,16 @@ func TestParseSearchFilters(t *testing.T) {
 			wantErr: "after must be a date formatted YYYY-MM-DD",
 		},
 		{
+			name:    "after without zero padding",
+			in:      SearchInput{After: stringPtr("2026-1-1")},
+			wantErr: "after must be a date formatted YYYY-MM-DD",
+		},
+		{
+			name:    "after with trailing time",
+			in:      SearchInput{After: stringPtr("2026-01-01T00:00:00Z")},
+			wantErr: "after must be a date formatted YYYY-MM-DD",
+		},
+		{
 			name:    "before with an impossible month",
 			in:      SearchInput{Before: stringPtr("2026-13-01")},
 			wantErr: "before must be a date formatted YYYY-MM-DD",
