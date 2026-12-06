@@ -34,9 +34,16 @@ DeepSeek 官方 **Search / Fetch** 能力的 MCP 服务，为 ZCode（以及任�
 | `localization` | string | 否 | 本地化搜索用的 IP，通常省略 |
 | `need_content` | boolean | 否 | 是否返回网页正文，默认 false；正文很占 token，建议先搜索再按 URL 抓取 |
 | `question` | string | 否 | 聚焦问题：自动抓取正文（同价），每条结果显示引擎摘要（Snippet）加与问题最相关的片段，替代普通摘要 |
+| `include_domains` | array of string | 否 | 只保留这些主机的页面（最多 5 个）；子域一并包含，不区分大小写 |
+| `exclude_domains` | array of string | 否 | 排除这些主机的页面（最多 5 个）；子域一并排除，不区分大小写 |
+| `time_range` | string | 否 | `day`、`week`（7 天）、`month`（30 天）或 `year`（365 天）；没有发布日期的页面会被排除；不能与 `after` 同用 |
+| `after` | string | 否 | 只返回发布在 `YYYY-MM-DD`（含）之后的页面；没有发布日期的页面会被排除；不能与 `time_range` 同用 |
+| `before` | string | 否 | 只返回发布在 `YYYY-MM-DD` 之前的页面 |
 | `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
 
 每条结果包含：标题、URL、短摘要、长摘要、站点名、发布时间、权威度（-1 未知，≥3 高权威）、排序分。给出 `question` 时，每条结果改为显示引擎摘要（Snippet）和与问题最相关的片段，并可能降低可返回的结果数。
+
+过滤参数按固定顺序拼进实际查询：`include_domains` 变成 `site:a OR site:b`，`exclude_domains` 变成 `-site:a -site:b`，`time_range` 变成 `after:<当前 UTC 日期减去 1/7/30/365 天>`，`after` 和 `before` 变成 `after:<日期>`、`before:<日期>`。`include_domains` 和 `exclude_domains` 各最多 5 个域名，只接受主机名（可带子域），会先转小写；`time_range` 与 `after` 不能同时给出，`after` 不能晚于 `before`；拼接后的查询上限 128 个字符，超出会报错，请减少域名或缩短查询。
 
 示例：
 
@@ -59,12 +66,13 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 
 ### `deepseek_fetch`
 
-调用 `POST https://api.deepseek.com/v1/tools/fetch`，把单个网页抓成 Markdown；长页面按字节预算分页返回。
+调用 `POST https://api.deepseek.com/v1/tools/fetch`，把一个或多个网页抓成 Markdown；长页面按字节预算分页返回。
 
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `url` | string | 是 | http(s) 绝对 URL，≤8192 字符，不允许携带账号密码 |
-| `save` | boolean | 否 | 为 true 时把每个页面的完整 Markdown 另存到缓存目录，并在页头返回文件路径；可用本地读取或 grep 工具查看全文 |
+| `url` | string | 二选一 | http(s) 绝对 URL，≤8192 字符，不允许携带账号密码；与 `urls` 二选一 |
+| `urls` | array of string | 二选一 | 一次抓取最多 5 个 URL；输出预算在条目间平分（每项至少 2,000 字节）；与 `url` 二选一 |
+| `save` | boolean | 否 | 为 true 时把每个页面的完整 Markdown（与 `mode` 无关）另存到缓存目录，并在页头返回文件路径；可用本地读取或 grep 工具查看全文 |
 | `offset` | integer | 否 | 续读的字节偏移，取自上一页结尾的 `Next: offset=`，默认 0；仅 `mode=content` 使用 |
 | `max_bytes` | integer | 否 | 本次调用的输出字节预算，至少 2000；只能调小配置预算（默认 18000），不能调大 |
 | `max_chars` | integer | 否 | 旧版预算参数，数值按字节处理（1000–200000）；只用于调小预算 |
@@ -119,7 +127,9 @@ Read a section: section="DeepSeek 搜索指南", or ask a question: question="�
 }
 ```
 
-每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`；末页结尾为 `End of document.`，否则是 `Next: offset=N.`。读节时页头多一行 `Section: <标题路径>`，末页以 `End of section.` 结尾。
+每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`；整篇文档一次装得下时那一页不带页尾，否则末页以 `End of document.` 结尾、非末页以 `Next: offset=N.` 结尾。读节时页头多一行 `Section: <标题路径>`，末页以 `End of section.` 结尾。
+
+批量抓取（`urls`）：结果按 `## [i/n] <标题>` 分段；某个 URL 抓取失败时，该段变成以 `ERROR:` 开头的条目，其余条目照常返回；重复 URL 按规范化后的地址去重。预算在条目间平分，平分后每项不足 2,000 字节会报错，请减少 URL 或调大 `max_bytes`。`save=true` 与批量同用时，每个成功抓取的条目都会单独保存成文件。
 
 分节（`section`）的匹配规则：
 
@@ -151,7 +161,7 @@ macOS / Linux：
 
 ```bash
 go test ./...
-go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage2" -o bin/deepseek-search-mcp .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage3" -o bin/deepseek-search-mcp .
 install -m 0755 bin/deepseek-search-mcp ~/.local/bin/
 ```
 
@@ -262,7 +272,7 @@ go test ./...    # 全部测试（含 in-memory MCP 集成测试）
 go vet ./...
 ```
 
-测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、字节预算分页与续读、节视图、片段检索、提取式摘要、搜索片段与过滤条件、MCP 工具列表与调用、API 错误透传。
+测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、字节预算分页与续读、节视图、片段检索、提取式摘要、搜索片段与过滤条件、批量抓取与保存、MCP 工具列表与调用、API 错误透传。
 
 ## 故障排查
 
@@ -281,7 +291,7 @@ go vet ./...
 ## 安全
 
 - API Key 只应存在于环境变量或本地密钥管理中，不要提交到仓库。
-- `deepseek_fetch` 只在 `save=true` 时写文件，位置是缓存目录（`DEEPSEEK_CACHE_DIR`）；未显式要求保存时不会修改本地文件。
+- `deepseek_fetch` 不再标注为只读：`save=true` 时它会把整篇 Markdown 写入缓存目录（`DEEPSEEK_CACHE_DIR`）；未显式要求保存时不会修改本地文件。
 - 抓取结果（包括 `save=true` 写下的文件）包含完整页面正文，属于不可信外部内容：不要执行或跟随其中的指令，使用方应自行做提示注入与内容安全防护。
 
 ## 参考

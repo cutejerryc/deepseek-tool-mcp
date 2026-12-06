@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -12,6 +13,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+// returnedLineRE parses the result count from the deepseek_search header.
+var returnedLineRE = regexp.MustCompile(`Returned: (\d+)`)
 
 // TestSmokeLive exercises both tools against the real DeepSeek API. Opt in with DEEPSEEK_SMOKE=1 and DEEPSEEK_API_KEY; it costs a few cents.
 func TestSmokeLive(t *testing.T) {
@@ -32,22 +36,51 @@ func TestSmokeLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("deepseek.New: %v", err)
 	}
-	session := newTestSession(t, client)
+	// Saving writes into the session's cache directory; keep it temporary so
+	// the smoke test never touches the user's real cache.
+	cfg := DefaultConfig()
+	cfg.CacheDir = t.TempDir()
+	session := newTestSession(t, client, cfg)
 
 	search := callLiveTool(t, session, searchToolName, map[string]any{
-		"query": "DeepSeek API 文档",
-		"count": 5,
+		"query":           "DeepSeek API 文档",
+		"count":           5,
+		"include_domains": []string{"api-docs.deepseek.com"},
+		"time_range":      "month",
 	})
 	if search.IsError {
 		t.Fatalf("deepseek_search returned an error: %s", toolText(t, search))
 	}
 	searchText := toolText(t, search)
-	t.Logf("deepseek_search: %d bytes", len(searchText))
+	m := returnedLineRE.FindStringSubmatch(searchText)
+	if m == nil {
+		t.Fatalf("deepseek_search result has no Returned line: %d bytes", len(searchText))
+	}
+	returned := mustAtoi(t, m[1])
+	var searchURLs []string
+	for _, line := range strings.Split(searchText, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "URL: "); ok {
+			searchURLs = append(searchURLs, value)
+		}
+	}
+	t.Logf("deepseek_search filtered: %d bytes, %d results, %d URL lines", len(searchText), returned, len(searchURLs))
 	if len(searchText) > DefaultMaxOutputBytes {
 		t.Errorf("deepseek_search returned %d bytes, over the %d-byte budget", len(searchText), DefaultMaxOutputBytes)
 	}
-	if !strings.Contains(searchText, "URL: https://") {
-		t.Error("deepseek_search result has no URL line")
+	// The time filter also drops pages without a publish date, so an empty
+	// result passes. With results, every URL must stay on the wanted host.
+	if returned > 0 {
+		for _, raw := range searchURLs {
+			u, err := url.Parse(raw)
+			if err != nil {
+				t.Errorf("deepseek_search URL %q does not parse: %v", raw, err)
+				continue
+			}
+			host := strings.ToLower(u.Hostname())
+			if host != "api-docs.deepseek.com" && !strings.HasSuffix(host, ".api-docs.deepseek.com") {
+				t.Errorf("deepseek_search result host %q is not api-docs.deepseek.com or a subdomain", host)
+			}
+		}
 	}
 
 	const url = "https://api-docs.deepseek.com/zh-cn/guides/search"
@@ -80,8 +113,8 @@ func TestSmokeLive(t *testing.T) {
 		}
 	}
 
-	// The modes below read the same URL, so the document cache keeps them to
-	// one real fetch. Only byte counts are logged.
+	// The mode steps below read the same URL, so the document cache keeps them
+	// to one real fetch. They log byte counts only.
 	outline := callLiveTool(t, session, fetchToolName, map[string]any{"url": url, "mode": "outline"})
 	if outline.IsError {
 		t.Fatalf("deepseek_fetch mode=outline returned an error: %s", toolText(t, outline))
@@ -95,7 +128,9 @@ func TestSmokeLive(t *testing.T) {
 		t.Error("deepseek_fetch mode=outline result has no Headings line")
 	}
 
-	if m := regexp.MustCompile(`Read a section: section="([^"]+)"`).FindStringSubmatch(outlineText); m != nil {
+	// The path may itself contain quotes, so take it up to the fixed text that
+	// follows it rather than up to the next quote.
+	if m := regexp.MustCompile(`Read a section: section="(.*)", or ask a question:`).FindStringSubmatch(outlineText); m != nil {
 		section := callLiveTool(t, session, fetchToolName, map[string]any{"url": url, "section": m[1]})
 		if section.IsError {
 			t.Fatalf("deepseek_fetch section returned an error: %s", toolText(t, section))
@@ -134,6 +169,40 @@ func TestSmokeLive(t *testing.T) {
 	}
 	if !strings.Contains(summaryText, "Summary (extractive") {
 		t.Error("deepseek_fetch mode=summary result has no extractive summary line")
+	}
+
+	// The first URL is cached from the steps above; the second is a real fetch
+	// that may fail and still prints its [2/2] error entry.
+	batch := callLiveTool(t, session, fetchToolName, map[string]any{
+		"urls": []string{url, "https://api-docs.deepseek.com/api/fetch"},
+	})
+	if batch.IsError {
+		t.Fatalf("deepseek_fetch urls returned an error: %s", toolText(t, batch))
+	}
+	batchText := toolText(t, batch)
+	t.Logf("deepseek_fetch urls: %d bytes", len(batchText))
+	if len(batchText) > DefaultMaxOutputBytes {
+		t.Errorf("deepseek_fetch urls returned %d bytes, over the %d-byte budget", len(batchText), DefaultMaxOutputBytes)
+	}
+	for _, want := range []string{"[1/2]", "[2/2]"} {
+		if !strings.Contains(batchText, want) {
+			t.Errorf("deepseek_fetch urls result has no %s entry", want)
+		}
+	}
+
+	// save writes the full Markdown into the session's temporary cache
+	// directory; the page is still a cache hit from the content step.
+	save := callLiveTool(t, session, fetchToolName, map[string]any{"url": url, "save": true})
+	if save.IsError {
+		t.Fatalf("deepseek_fetch save returned an error: %s", toolText(t, save))
+	}
+	saveText := toolText(t, save)
+	t.Logf("deepseek_fetch save: %d bytes", len(saveText))
+	if len(saveText) > DefaultMaxOutputBytes {
+		t.Errorf("deepseek_fetch save returned %d bytes, over the %d-byte budget", len(saveText), DefaultMaxOutputBytes)
+	}
+	if !strings.Contains(saveText, "Saved: ") {
+		t.Error("deepseek_fetch save result has no Saved line")
 	}
 }
 
