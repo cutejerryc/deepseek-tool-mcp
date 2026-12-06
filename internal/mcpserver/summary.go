@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,25 +10,62 @@ import (
 )
 
 const (
-	summaryMaxBytes   = 3000 // byte cap for an extractive summary, whatever the budget
+	summaryMaxBytes   = 3000 // byte cap for a summary, whatever the budget
 	summaryLeadBytes  = 1200 // byte cap for the lead excerpt
 	summaryPassageMax = 2    // matching passages shown at most
 	summaryPassageCap = 600  // byte cap for one matching passage
+	summaryModelBytes = 1500 // byte target for a model-written summary
 )
 
-// summarizer produces a summary of text. Task 19 supplies the model-backed
-// implementation; renderSummary renders the extractive layout while it is nil.
+// Summary engines select where mode=summary gets its digest.
+const (
+	engineExtract = "extract" // the free layout built from the page itself
+	engineLLM     = "llm"     // the model-backed summary
+)
+
+// summarizer produces a summary of text. The model-backed implementation also
+// reports its model name for the header line.
 type summarizer interface {
 	Summarize(ctx context.Context, text, question string, maxBytes int) (string, error)
+	Model() string
 }
 
-// renderSummary renders an extractive digest of v: the page opening, the
-// compact outline and the passages that match question. The result never
-// exceeds min(budget, summaryMaxBytes) bytes. The header and the footer come
-// first, then the matching passages, the lead and, last, the outline.
-func renderSummary(ctx context.Context, v view, url, label, extra string, question string, budget int, status CacheStatus, sum summarizer) (string, error) {
+// summaryInputLimiter is implemented by summarizers that cut their input to a
+// byte limit. renderSummary uses it to report how much of the page the model
+// actually received.
+type summaryInputLimiter interface {
+	MaxInputBytes() int
+}
+
+var errNoSummarizer = errors.New("no LLM summarizer is configured")
+
+// renderSummary renders a digest of v. With engineLLM a non-nil sum writes the
+// digest; when the call fails, or for the default engineExtract, the page
+// itself supplies an extractive digest: the page opening, the compact outline
+// and the passages that match question. The result never exceeds
+// min(budget, summaryMaxBytes) bytes. The header and the footer come first,
+// then the matching passages, the lead and, last, the outline.
+func renderSummary(ctx context.Context, v view, url, label, extra string, question string, budget int, status CacheStatus, sum summarizer, engine string) (string, error) {
 	if budget > summaryMaxBytes {
 		budget = summaryMaxBytes
+	}
+	if engine == engineLLM {
+		page := v.doc.Markdown[v.from:v.to]
+		text, err := "", errNoSummarizer
+		if sum != nil {
+			text, err = sum.Summarize(ctx, page, question, summaryModelBytes)
+		}
+		if err == nil {
+			next, note := -1, ""
+			if limit, ok := sum.(summaryInputLimiter); ok {
+				if sent := truncateBytes(page, limit.MaxInputBytes()); len(sent) < len(page) {
+					note = fmt.Sprintf("Note: only the first %d of %d bytes were sent to the model.", len(sent), len(page))
+					next = v.from + len(sent)
+				}
+			}
+			return renderModelSummary(v, url, label, withNote(note, extra), sum.Model(), text, next, budget, status)
+		}
+		extra = withNote("LLM summary unavailable: "+boundedError(err)+"; showing an extractive summary instead.", extra)
 	}
 	total := v.doc.ContentEnd()
 	heading := v.firstHeadingPath()
@@ -46,8 +84,8 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	// them no summary exists. The header grows with the extracted byte count,
 	// so reserving its widest form keeps the parts below from pushing the
 	// result over the budget.
-	widestHeader := len(summaryHeader(v, url, label, extra, total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
-	need := len(summaryHeader(v, url, label, extra, total, 0, status)) + len("\n\n") + len(minFooter)
+	widestHeader := len(summaryHeader(v, url, label, extra, "extractive", total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
+	need := len(summaryHeader(v, url, label, extra, "extractive", total, 0, status)) + len("\n\n") + len(minFooter)
 	if budget < need {
 		return "", &BudgetTooSmallError{Budget: budget, Need: need}
 	}
@@ -113,7 +151,7 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	}
 
 	var b strings.Builder
-	b.WriteString(summaryHeader(v, url, label, extra, total, extracted, status))
+	b.WriteString(summaryHeader(v, url, label, extra, "extractive", total, extracted, status))
 	for _, part := range []string{lead, outline, matches} {
 		if part != "" {
 			b.WriteString("\n\n")
@@ -125,8 +163,9 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	return b.String(), nil
 }
 
-// summaryHeader renders the lines above a summary.
-func summaryHeader(v view, url, label, extra string, total, extracted int, status CacheStatus) string {
+// summaryHeader renders the lines above a summary. source names where the
+// digest came from: "extractive" or the model that wrote it.
+func summaryHeader(v view, url, label, extra, source string, total, extracted int, status CacheStatus) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", titleLine(label, v.doc.Title))
 	fmt.Fprintf(&b, "URL: %s\n", headerURL(url))
@@ -134,10 +173,66 @@ func summaryHeader(v view, url, label, extra string, total, extracted int, statu
 	if v.section != "" {
 		fmt.Fprintf(&b, "\nSection: %s", clipPath(v.section, maxPathBytes))
 	}
-	fmt.Fprintf(&b, "\nSummary (extractive, %d bytes)", extracted)
+	fmt.Fprintf(&b, "\nSummary (%s, %d bytes)", source, extracted)
 	writeRefetchNote(&b, status)
 	writeExtraNote(&b, extra)
 	return b.String()
+}
+
+// withNote places note before the other additional header lines in extra.
+func withNote(note, extra string) string {
+	switch {
+	case note == "":
+		return extra
+	case extra == "":
+		return note
+	default:
+		return note + "\n" + extra
+	}
+}
+
+// renderModelSummary renders the digest the model wrote. It mirrors the
+// extractive layout: the model text takes the place of the lead, the compact
+// outline follows when the budget leaves room, and the footer offers the same
+// next steps. next is the offset at which the page continues after the bytes
+// the model read, or -1 when the model read the whole selection.
+func renderModelSummary(v view, url, label, extra, model, text string, next, budget int, status CacheStatus) (string, error) {
+	total := v.doc.ContentEnd()
+	footer := summaryFooter(v.firstHeadingPath(), next >= 0 && next < v.contentEnd(), next)
+	header := func(size int) string {
+		return summaryHeader(v, url, label, extra, model, total, size, status)
+	}
+
+	need := len(header(0)) + len("\n\n") + len(footer)
+	if budget < need {
+		return "", &BudgetTooSmallError{Budget: budget, Need: need}
+	}
+
+	// The header grows only with the digits of the printed size, so reserving
+	// its form for the whole answer keeps every cut within the budget. Two
+	// blank lines separate the header, the text and the footer.
+	limit := budget - len(header(len(text))) - 2*len("\n\n") - len(footer)
+	kept, _, _, _ := cutText(text, limit)
+
+	var outline string
+	if line := compactOutline(v); line != "" {
+		room := budget - len(header(len(kept))) - len("\n\n") - len(kept) - len("\n\n") - len(footer)
+		if len("\n\n")+len(line) <= room {
+			outline = line
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(header(len(kept)))
+	for _, part := range []string{kept, outline} {
+		if part != "" {
+			b.WriteString("\n\n")
+			b.WriteString(part)
+		}
+	}
+	b.WriteString("\n\n")
+	b.WriteString(footer)
+	return b.String(), nil
 }
 
 // summaryFooter renders the hints after a summary. heading is the view's first

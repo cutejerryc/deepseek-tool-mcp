@@ -39,6 +39,7 @@ type FetchInput struct {
 	Section  string   `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
 	Question string   `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: also list the matching passages."`
 	TopK     *int     `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
+	Engine   string   `json:"engine,omitempty" jsonschema:"Summary source, for mode=summary only: extract (default, free, instant) or llm (calls deepseek-flash: costs tokens and takes a few seconds)."`
 }
 
 // fetchMode selects which view of a fetched document deepseek_fetch returns.
@@ -56,6 +57,7 @@ type fetchOptions struct {
 	offset   int
 	budget   int
 	mode     fetchMode
+	engine   string
 	section  string
 	question string
 	topk     int
@@ -121,6 +123,19 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 		return fetchOptions{}, errors.New("mode=passages requires question")
 	}
 
+	// Only mode=summary can use the model; extract is the free default and is
+	// accepted whatever the mode.
+	engine := strings.ToLower(strings.TrimSpace(in.Engine))
+	if engine == "" {
+		engine = engineExtract
+	}
+	if engine != engineExtract && engine != engineLLM {
+		return fetchOptions{}, errors.New("engine must be extract or llm")
+	}
+	if engine != engineExtract && mode != modeSummary {
+		return fetchOptions{}, errors.New("engine applies to mode=summary only; drop engine or use mode=summary")
+	}
+
 	// topk only matters for passages; other modes ignore it, even a value out
 	// of the passages range.
 	topk := defaultTopK
@@ -137,6 +152,7 @@ func parseFetchOptions(in FetchInput, cfg Config) (fetchOptions, error) {
 		offset:   offset,
 		budget:   budget,
 		mode:     mode,
+		engine:   engine,
 		section:  in.Section,
 		question: question,
 		topk:     topk,
@@ -184,6 +200,7 @@ func parseURLList(in FetchInput) ([]string, error) {
 // makeFetchHandler returns the deepseek_fetch handler. Documents are loaded
 // through cache, so a continuation with offset does not fetch the page again.
 func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logger *log.Logger) mcp.ToolHandlerFor[FetchInput, any] {
+	sum := newLLMSummarizer(client, cfg.SummaryModel, cfg.SummaryMaxInputBytes)
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in FetchInput) (*mcp.CallToolResult, any, error) {
 		urls, err := parseURLList(in)
 		if err != nil {
@@ -225,7 +242,7 @@ func makeFetchHandler(client *deepseek.Client, cfg Config, cache *docCache, logg
 			}
 		}
 
-		text, err := renderBatch(ctx, items, opts, batch)
+		text, err := renderBatch(ctx, items, opts, batch, sum)
 		if err != nil {
 			logger.Printf("tool=%s error=%v elapsed=%s", fetchToolName, err, time.Since(start).Round(time.Millisecond))
 			return nil, nil, err

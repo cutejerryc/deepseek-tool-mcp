@@ -46,7 +46,9 @@ func TestValidateURL(t *testing.T) {
 type fakeAPI struct {
 	searchCalls atomic.Int32
 	fetchCalls  atomic.Int32
+	chatCalls   atomic.Int32
 	lastSearch  atomic.Value // deepseek.SearchRequest
+	chatFail    atomic.Bool  // answers chat requests with HTTP 500
 }
 
 // newFakeAPI starts a fake DeepSeek API and closes it when the test ends.
@@ -79,6 +81,14 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 					"authority": 4
 				}]
 			}`)
+		case deepseek.ChatPath:
+			api.chatCalls.Add(1)
+			if api.chatFail.Load() {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = io.WriteString(w, `{"error":{"message":"model is down"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"LLM digest."},"finish_reason":"stop"}]}`)
 		case deepseek.FetchPath:
 			api.fetchCalls.Add(1)
 			var body struct {
@@ -660,6 +670,108 @@ func TestMCPFetch(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("error text missing %q:\n%s", want, text)
 			}
+		}
+	})
+}
+
+func TestMCPFetchLLMSummary(t *testing.T) {
+	t.Run("model summary", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"url":    "https://example.com/sections",
+			"mode":   "summary",
+			"engine": "llm",
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"Summary (deepseek-flash", "LLM digest."} {
+			if !strings.Contains(text, want) {
+				t.Errorf("fetch text missing %q:\n%s", want, text)
+			}
+		}
+		if len(text) > 3000 {
+			t.Errorf("fetch text is %d bytes, over the 3000-byte cap", len(text))
+		}
+		if got := api.chatCalls.Load(); got != 1 {
+			t.Errorf("chat called %d times, want 1", got)
+		}
+	})
+
+	t.Run("engine is case and space insensitive", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"url":    "https://example.com/sections",
+			"mode":   "summary",
+			"engine": "  LLM ",
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "Summary (deepseek-flash") {
+			t.Errorf("fetch text missing the model summary:\n%s", text)
+		}
+	})
+
+	t.Run("model failure falls back", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		api.chatFail.Store(true)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"url":    "https://example.com/sections",
+			"mode":   "summary",
+			"engine": "llm",
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		for _, want := range []string{"LLM summary unavailable", "Summary (extractive"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("fetch text missing %q:\n%s", want, text)
+			}
+		}
+	})
+
+	t.Run("engine without summary mode", func(t *testing.T) {
+		api, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"url":    "https://example.com/sections",
+			"engine": "llm",
+		})
+		if !res.IsError {
+			t.Fatal("expected a tool error for engine without mode=summary")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "engine applies to mode=summary only") {
+			t.Errorf("error text = %q", text)
+		}
+		if got := api.fetchCalls.Load(); got != 0 {
+			t.Errorf("fetch called %d times, want 0", got)
+		}
+	})
+
+	t.Run("unknown engine", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"url":    "https://example.com/sections",
+			"mode":   "summary",
+			"engine": "magic",
+		})
+		if !res.IsError {
+			t.Fatal("expected a tool error for an unknown engine")
+		}
+		if text := toolText(t, res); !strings.Contains(text, "engine must be extract or llm") {
+			t.Errorf("error text = %q", text)
 		}
 	})
 }

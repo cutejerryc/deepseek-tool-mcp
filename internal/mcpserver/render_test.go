@@ -837,7 +837,7 @@ func TestRenderHeadersCapLongURL(t *testing.T) {
 			return renderPassages(v, url, "", "", "install", 3, budget, CacheFresh)
 		}},
 		{"summary", 3000, func(budget int) (string, error) {
-			return renderSummary(context.Background(), v, url, "", "", "", budget, CacheFresh, nil)
+			return renderSummary(context.Background(), v, url, "", "", "", budget, CacheFresh, nil, engineExtract)
 		}},
 	}
 	for _, tt := range tests {
@@ -892,7 +892,7 @@ func TestRenderExtraHeaderLine(t *testing.T) {
 			return renderPassages(v, "https://a.example", "", extra, "install", 3, budget, CacheFresh)
 		}},
 		{"summary", 3000, func(extra string, budget int) (string, error) {
-			return renderSummary(context.Background(), v, "https://a.example", "", extra, "", budget, CacheFresh, nil)
+			return renderSummary(context.Background(), v, "https://a.example", "", extra, "", budget, CacheFresh, nil, engineExtract)
 		}},
 	}
 	for _, tt := range tests {
@@ -1024,7 +1024,7 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 		t.Errorf("passages suggest an unsuggestable section:\n%s", passages)
 	}
 
-	summary, err := renderSummary(context.Background(), v, url, "", "", "", 3000, CacheFresh, nil)
+	summary, err := renderSummary(context.Background(), v, url, "", "", "", 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("summary: %v", err)
 	}
@@ -1095,7 +1095,7 @@ func TestRenderBatchConvertsItemThatCannotFit(t *testing.T) {
 	opts := fetchOptions{budget: 2000, mode: modeContent}
 	allow := (opts.budget - 2*(len(items)-1)) / len(items)
 
-	text, err := renderBatch(context.Background(), items, opts, true)
+	text, err := renderBatch(context.Background(), items, opts, true, nil)
 	if err != nil {
 		t.Fatalf("renderBatch: %v", err)
 	}

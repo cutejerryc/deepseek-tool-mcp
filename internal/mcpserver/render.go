@@ -106,9 +106,9 @@ func (v view) blocks() []markdown.Block {
 // renderDocument renders the view of doc selected by opts.mode and
 // opts.section. A non-empty label prefixes the title line so entries of a
 // batch can be told apart. A non-empty extra is an additional header line,
-// such as the path of the saved file. The context is not used yet; later modes
-// need it for model calls.
-func renderDocument(ctx context.Context, doc *markdown.Doc, url, label, extra string, opts fetchOptions, status CacheStatus) (string, error) {
+// such as the path of the saved file. sum writes model summaries; only
+// mode=summary with engine=llm calls it.
+func renderDocument(ctx context.Context, doc *markdown.Doc, url, label, extra string, opts fetchOptions, status CacheStatus, sum summarizer) (string, error) {
 	v, err := resolveView(doc, opts.section)
 	if err != nil {
 		return "", err
@@ -119,7 +119,7 @@ func renderDocument(ctx context.Context, doc *markdown.Doc, url, label, extra st
 	case modePassages:
 		return renderPassages(v, url, label, extra, opts.question, opts.topk, opts.budget, status)
 	case modeSummary:
-		return renderSummary(ctx, v, url, label, extra, opts.question, opts.budget, status, nil)
+		return renderSummary(ctx, v, url, label, extra, opts.question, opts.budget, status, sum, opts.engine)
 	default:
 		return renderContent(v, url, label, extra, opts.offset, opts.budget, status)
 	}
@@ -141,8 +141,9 @@ func titleLine(label, title string) string {
 // items that still have a document. An item whose share cannot hold its
 // document becomes an error entry and the split repeats until every share
 // fits. labelled marks a call that gave urls, whose entries carry their
-// [i/n] label even when deduplication left one URL.
-func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labelled bool) (string, error) {
+// [i/n] label even when deduplication left one URL. sum writes model
+// summaries; it may be nil.
+func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labelled bool, sum summarizer) (string, error) {
 	labels := make([]string, len(items))
 	if labelled {
 		for i := range items {
@@ -169,7 +170,7 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		if failed[0] {
 			return "", toolFailure(fetchToolName, items[0].err)
 		}
-		return renderDocument(ctx, items[0].doc, items[0].url, "", items[0].extra, opts, items[0].status)
+		return renderDocument(ctx, items[0].doc, items[0].url, "", items[0].extra, opts, items[0].status, sum)
 	}
 
 	texts := make([]string, len(items))
@@ -192,7 +193,7 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		for _, i := range pending {
 			itemOpts := opts
 			itemOpts.budget = share
-			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], items[i].extra, itemOpts, items[i].status)
+			text, err := renderDocument(ctx, items[i].doc, items[i].url, labels[i], items[i].extra, itemOpts, items[i].status, sum)
 			if err != nil {
 				var tooSmall *BudgetTooSmallError
 				if !errors.As(err, &tooSmall) {

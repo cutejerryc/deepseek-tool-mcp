@@ -34,7 +34,7 @@ func summaryDocument(t *testing.T) view {
 func TestRenderSummaryExtractive(t *testing.T) {
 	v := summaryDocument(t)
 
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 18000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 18000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestRenderSummaryExtractive(t *testing.T) {
 		}
 	}
 
-	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 18000, CacheFresh, nil)
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 18000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(focused): %v", err)
 	}
@@ -71,7 +71,7 @@ func TestRenderSummaryExtractive(t *testing.T) {
 		t.Errorf("focused summary is %d bytes, over the 3000-byte cap", len(focused))
 	}
 
-	small, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 2000, CacheFresh, nil)
+	small, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 2000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(small budget): %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRenderSummaryFooterVariants(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil, engineExtract)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -131,7 +131,7 @@ func TestRenderSummaryFooterQuotesSectionVerbatim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveView: %v", err)
 	}
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
 
 	// Positive control: the question matches the body of Guide > Setup, so a
 	// whole-document summary must show that outside heading path.
-	whole, err := renderSummary(context.Background(), documentView(doc), "https://a.example", "", "", question, 3000, CacheFresh, nil)
+	whole, err := renderSummary(context.Background(), documentView(doc), "https://a.example", "", "", question, 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("whole-document summary: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRenderSummarySectionReportsDocumentBytes(t *testing.T) {
 		t.Fatalf("whole-document summary with %q does not show the outside section path:\n%s", question, whole)
 	}
 
-	text, err := renderSummary(context.Background(), part, "https://a.example", "", "", question, 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), part, "https://a.example", "", "", question, 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 		t.Errorf("summary missing %q:\n%s", want, text)
 	}
 
-	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, nil)
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(focused): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestRenderSummaryCountsExtractedBytes(t *testing.T) {
 
 func TestRenderSummaryMatchesBeforeOutline(t *testing.T) {
 	v := summaryDocument(t)
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 1000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 1000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -261,11 +261,11 @@ func TestRenderSummaryTwoMatchesRespectCaps(t *testing.T) {
 		return texts
 	}
 
-	large, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 18000, CacheFresh, nil)
+	large, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 18000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 18000): %v", err)
 	}
-	capped, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, nil)
+	capped, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 3000): %v", err)
 	}
@@ -287,7 +287,7 @@ func TestRenderSummaryTwoMatchesRespectCaps(t *testing.T) {
 
 	// A tighter budget drops one passage; the remaining one still gets the
 	// 300-byte minimum.
-	tight, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 800, CacheFresh, nil)
+	tight, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 800, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary(budget 800): %v", err)
 	}
@@ -317,7 +317,7 @@ func TestRenderSummaryMatchesUseFullQuestion(t *testing.T) {
 	// The matching word sits after the 200-byte echo cap; ranking must still
 	// use the whole question.
 	question := strings.Repeat("x", 220) + " install"
-	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, 3000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, 3000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 			v := summaryDocument(t)
 			prevNeed := 0
 			for budget := 1; budget <= 400; budget++ {
-				text, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, budget, CacheFresh, nil)
+				text, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, budget, CacheFresh, nil, engineExtract)
 				if err == nil {
 					if len(text) > budget {
 						t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
@@ -371,7 +371,7 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 				}
 				prevNeed = tooSmall.Need
 
-				retry, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, tooSmall.Need, CacheFresh, nil)
+				retry, err := renderSummary(context.Background(), v, "https://a.example", "", "", question, tooSmall.Need, CacheFresh, nil, engineExtract)
 				if err != nil {
 					t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
 				}
@@ -400,7 +400,7 @@ func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, url, "", "", "", 1000, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, url, "", "", "", 1000, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -453,7 +453,7 @@ func TestRenderSummaryContinueOffsetAfterLeadingNewlines(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, url, "", "", "", 1000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, url, "", "", "", 1000, CacheFresh, nil, engineExtract)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -497,7 +497,7 @@ func TestRenderSummaryPrintsWholeLead(t *testing.T) {
 	}
 	whole := strings.Repeat("x", 1200)
 	for _, budget := range []int{1320, 1330, 1340} {
-		text, err := renderSummary(context.Background(), v, url, "", "", "", budget, CacheFresh, nil)
+		text, err := renderSummary(context.Background(), v, url, "", "", "", budget, CacheFresh, nil, engineExtract)
 		if err != nil {
 			t.Fatalf("budget %d: %v", budget, err)
 		}
@@ -521,7 +521,7 @@ func TestRenderSummaryCutLeadAtRangeEndOffersContinue(t *testing.T) {
 		t.Fatalf("resolveView: %v", err)
 	}
 
-	text, err := renderSummary(context.Background(), v, url, "", "", "", 500, CacheFresh, nil)
+	text, err := renderSummary(context.Background(), v, url, "", "", "", 500, CacheFresh, nil, engineExtract)
 	if err != nil {
 		t.Fatalf("renderSummary: %v", err)
 	}
@@ -564,7 +564,7 @@ func TestRenderSummaryCapsMatchesEcho(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolveView: %v", err)
 			}
-			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", tt.question, 3000, CacheFresh, nil)
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", tt.question, 3000, CacheFresh, nil, engineExtract)
 			if err != nil {
 				t.Fatalf("renderSummary: %v", err)
 			}
@@ -619,7 +619,7 @@ func TestRenderSummaryCutsAreUTF8Safe(t *testing.T) {
 				t.Fatalf("resolveView: %v", err)
 			}
 			for _, budget := range tt.budgets {
-				text, err := renderSummary(context.Background(), v, "https://a.example", "", "", tt.question, budget, CacheFresh, nil)
+				text, err := renderSummary(context.Background(), v, "https://a.example", "", "", tt.question, budget, CacheFresh, nil, engineExtract)
 				if err != nil {
 					t.Fatalf("budget %d: %v", budget, err)
 				}
@@ -631,5 +631,162 @@ func TestRenderSummaryCutsAreUTF8Safe(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// fakeSummarizer is a summarizer that records its input and returns fixed text.
+type fakeSummarizer struct {
+	model    string
+	text     string
+	err      error
+	calls    int
+	input    string
+	question string
+	maxBytes int
+}
+
+func (f *fakeSummarizer) Model() string { return f.model }
+
+func (f *fakeSummarizer) Summarize(_ context.Context, text, question string, maxBytes int) (string, error) {
+	f.calls++
+	f.input, f.question, f.maxBytes = text, question, maxBytes
+	return f.text, f.err
+}
+
+func TestRenderSummaryModel(t *testing.T) {
+	v := summaryDocument(t)
+	const digest = "The model digest."
+	fake := &fakeSummarizer{model: "fake-model", text: digest}
+
+	text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, fake, engineLLM)
+	if err != nil {
+		t.Fatalf("renderSummary: %v", err)
+	}
+	for _, want := range []string{
+		fmt.Sprintf("Summary (fake-model, %d bytes)", len(digest)),
+		digest,
+		"Outline:",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("model summary missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Summary (extractive") {
+		t.Errorf("successful model summary fell back to the extractive layout:\n%s", text)
+	}
+	if fake.calls != 1 {
+		t.Errorf("Summarize called %d times, want 1", fake.calls)
+	}
+	if want := v.doc.Markdown[v.from:v.to]; fake.input != want {
+		t.Errorf("Summarize input is %d bytes, want the %d-byte view", len(fake.input), len(want))
+	}
+	if fake.maxBytes != 1500 {
+		t.Errorf("Summarize maxBytes = %d, want 1500", fake.maxBytes)
+	}
+	if fake.question != "" {
+		t.Errorf("Summarize question = %q, want empty", fake.question)
+	}
+
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, fake, engineLLM)
+	if err != nil {
+		t.Fatalf("renderSummary(question): %v", err)
+	}
+	if strings.Contains(focused, `Matches "install"`) {
+		t.Errorf("model summary with a question still shows the matches block:\n%s", focused)
+	}
+	if fake.question != "install" {
+		t.Errorf("Summarize question = %q, want install", fake.question)
+	}
+}
+
+func TestRenderSummaryModelFallback(t *testing.T) {
+	v := summaryDocument(t)
+	tests := []struct {
+		name string
+		sum  summarizer
+		want string
+	}{
+		{"no summarizer", nil, "no LLM summarizer is configured"},
+		{"model error", &fakeSummarizer{model: "fake-model", err: errors.New("upstream down")}, "upstream down"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", 3000, CacheFresh, tt.sum, engineLLM)
+			if err != nil {
+				t.Fatalf("renderSummary: %v", err)
+			}
+			for _, want := range []string{
+				"LLM summary unavailable: ",
+				tt.want,
+				"; showing an extractive summary instead.",
+				"Summary (extractive",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("fallback summary missing %q:\n%s", want, text)
+				}
+			}
+			if len(text) > 3000 {
+				t.Errorf("fallback summary is %d bytes, over the 3000-byte cap", len(text))
+			}
+		})
+	}
+
+	// The extractive layout keeps its question handling.
+	fake := &fakeSummarizer{model: "fake-model", err: errors.New("down")}
+	focused, err := renderSummary(context.Background(), v, "https://a.example", "", "", "install", 3000, CacheFresh, fake, engineLLM)
+	if err != nil {
+		t.Fatalf("renderSummary(question): %v", err)
+	}
+	if !strings.Contains(focused, `Matches "install"`) {
+		t.Errorf("fallback summary dropped the matches block:\n%s", focused)
+	}
+}
+
+func TestRenderSummaryModelBudget(t *testing.T) {
+	v := summaryDocument(t)
+	const digest = "The model digest."
+	fake := &fakeSummarizer{model: "fake-model", text: digest}
+	prevNeed := 0
+	for budget := 1; budget <= 400; budget++ {
+		text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", budget, CacheFresh, fake, engineLLM)
+		if err == nil {
+			if len(text) > budget {
+				t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
+			}
+			if !utf8.ValidString(text) {
+				t.Fatalf("budget %d: summary is not valid UTF-8", budget)
+			}
+			continue
+		}
+		var tooSmall *BudgetTooSmallError
+		if !errors.As(err, &tooSmall) {
+			t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+		}
+		if tooSmall.Budget != budget {
+			t.Errorf("budget %d: BudgetTooSmallError.Budget = %d", budget, tooSmall.Budget)
+		}
+		if tooSmall.Need <= budget {
+			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+		}
+		if prevNeed != 0 && tooSmall.Need != prevNeed {
+			t.Errorf("budget %d: Need = %d, want the stable %d", budget, tooSmall.Need, prevNeed)
+		}
+		prevNeed = tooSmall.Need
+
+		retry, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", tooSmall.Need, CacheFresh, fake, engineLLM)
+		if err != nil {
+			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+		}
+		if len(retry) != tooSmall.Need {
+			t.Errorf("budget %d: retry at Need %d is %d bytes, want the minimal layout", budget, tooSmall.Need, len(retry))
+		}
+		if !strings.Contains(retry, "Summary (fake-model, 0 bytes)") {
+			t.Errorf("budget %d: retry at Need %d is not the minimal layout:\n%s", budget, tooSmall.Need, retry)
+		}
+		for _, unwanted := range []string{digest, "Outline:"} {
+			if strings.Contains(retry, unwanted) {
+				t.Errorf("budget %d: retry at Need %d contains %q:\n%s", budget, tooSmall.Need, unwanted, retry)
+			}
+		}
 	}
 }
