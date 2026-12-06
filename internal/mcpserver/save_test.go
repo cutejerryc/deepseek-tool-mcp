@@ -194,6 +194,11 @@ func TestCleanupSavedSkipsSymlinks(t *testing.T) {
 	if err := os.WriteFile(target, []byte("target"), 0o600); err != nil {
 		t.Fatalf("write target: %v", err)
 	}
+	// The target's own mtime is past the TTL: an implementation that follows
+	// the link and judges it by its target would delete it.
+	if err := os.Chtimes(target, old, old); err != nil {
+		t.Fatalf("chtimes target: %v", err)
+	}
 	link := filepath.Join(dir, "fedcba9876543210.md")
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("os.Symlink is not permitted on this system: %v", err)

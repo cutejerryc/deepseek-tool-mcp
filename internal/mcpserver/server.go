@@ -28,7 +28,8 @@ const (
 - T1 (fallback): the deepseek_search and deepseek_fetch tools. Use them ONLY when local tooling cannot obtain the needed content: anti-bot or Cloudflare challenges, login/geo/IP restrictions, proxy-only access, or when a broad global web index is required.
 - Never re-fetch content that local tools already returned successfully.
 - Prefer deepseek_search first, then deepseek_fetch on the most promising URLs.
-- Output is byte-budgeted (default 18000 bytes per call). A page that does not fit ends with "Next: offset=N"; call deepseek_fetch again with that offset to continue (served from cache, no extra cost).`
+- Output is byte-budgeted (default 18000 bytes per call). A page that does not fit ends with "Next: offset=N"; call deepseek_fetch again with that offset to continue (served from cache, no extra cost).
+- deepseek_fetch modes: content (default, paged), outline (headings with byte ranges), section="..." to read one part, question="..." for the passages that match, mode=summary for a digest. Start with outline or summary on long pages.`
 )
 
 // SearchInput is the input schema of deepseek_search.

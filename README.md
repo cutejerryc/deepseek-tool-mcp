@@ -78,8 +78,9 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 | `max_chars` | integer | 否 | 旧版预算参数，数值按字节处理（1000–200000）；只用于调小预算 |
 | `mode` | string | 否 | `content`（默认）、`outline`、`passages`、`summary`；省略时若给了 `question` 则为 `passages` |
 | `section` | string | 否 | 只读这一节：可以写标题（如 `Quick start`）或路径（如 `Guide > Quick start`）；大小写和空白不敏感；可与任意 `mode` 组合 |
-| `question` | string | 否 | 想从页面里找什么；不带 `mode` 时返回匹配的片段，`mode=summary` 时还会列出命中的片段 |
+| `question` | string | 否 | 想从页面里找什么；不带 `mode` 时返回匹配的片段；`mode=summary` 配 `engine=extract` 时再列出命中的片段，配 `engine=llm` 时由模型在摘要里回答，不显示 `Matches` 块 |
 | `topk` | integer | 否 | `mode=passages` 返回的片段数，1–5，默认 3 |
+| `engine` | string | 否 | 摘要来源，仅 `mode=summary` 使用：`extract`（默认，免费、即时）或 `llm`（调用 `DEEPSEEK_SUMMARY_MODEL`，产生 token 费用，需要几秒） |
 
 四种模式：
 
@@ -88,7 +89,9 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 | `content`（默认） | 按块对齐的一页 Markdown 正文；第一页带简短目录 | 默认 ≤ 18,000 字节 | 需要原文，或按 `offset` 继续读 |
 | `mode=outline` | 标题树，每项带字节范围、KB 大小和行号 | 几百字节 | 先看结构，再挑一节精读 |
 | `mode=passages`（或只给 `question`） | 与问题最相关的 1–5 个片段，每段带标题路径和字节范围 | ≤ 1,500 字节/段 | 只想找某个事实 |
-| `mode=summary` | 导语、简短目录和命中的片段 | ≤ 3,000 字节 | 快速了解全文或定位 |
+| `mode=summary` | `engine=extract`（默认）：导语、简短目录和命中的片段；`engine=llm`：模型写的摘要 | ≤ 3,000 字节 | 快速了解全文或定位 |
+
+`mode=summary` 默认用免费、即时的提取式摘要；`engine=llm` 改用对话模型（`DEEPSEEK_SUMMARY_MODEL`），会产生 token 费用，成功时显示模型摘要，失败时自动退回提取式摘要并标注原因。
 
 `mode=outline` 的真实输出示例（测试夹具，默认 18,000 字节预算）：
 
@@ -129,7 +132,7 @@ Read a section: section="DeepSeek 搜索指南", or ask a question: question="�
 
 每页开头为 `Bytes 起始–结束 of 总字节 (百分比)`；整篇文档一次装得下时那一页不带页尾，否则末页以 `End of document.` 结尾、非末页以 `Next: offset=N.` 结尾。读节时页头多一行 `Section: <标题路径>`，末页以 `End of section.` 结尾。
 
-批量抓取（`urls`）：结果按 `## [i/n] <标题>` 分段；某个 URL 抓取失败时，该段变成以 `ERROR:` 开头的条目，其余条目照常返回；重复 URL 按规范化后的地址去重。预算在条目间平分，平分后每项不足 2,000 字节会报错，请减少 URL 或调大 `max_bytes`。`save=true` 与批量同用时，每个成功抓取的条目都会单独保存成文件。
+批量抓取（`urls`）：结果按 `## [i/n] <标题>` 分段；某个 URL 抓取失败时，该段先是 `## [i/n] <url>` 标题行，下一行是 `ERROR: ...`，其余条目照常返回；重复 URL 按规范化后的地址去重。预算在条目间平分，平分后每项不足 2,000 字节会报错，请减少 URL 或调大 `max_bytes`。`save=true` 与批量同用时，每个成功抓取的条目都会单独保存成文件。
 
 分节（`section`）的匹配规则：
 
@@ -161,7 +164,7 @@ macOS / Linux：
 
 ```bash
 go test ./...
-go build -trimpath -ldflags "-s -w -X main.version=0.2.0-stage3" -o bin/deepseek-search-mcp .
+go build -trimpath -ldflags "-s -w -X main.version=0.2.0" -o bin/deepseek-search-mcp .
 install -m 0755 bin/deepseek-search-mcp ~/.local/bin/
 ```
 
@@ -230,12 +233,14 @@ export DEEPSEEK_API_KEY="sk-..."
 | `DEEPSEEK_CACHE_TTL_SECONDS` | `1800` | 抓取文档缓存有效期（秒）；过期后按需重新抓取 |
 | `DEEPSEEK_CACHE_DIR` | 系统用户缓存目录下的 `deepseek-search-mcp` | `save=true` 写文件的目录；相对路径会转成绝对路径；启动时清理过期文件 |
 | `DEEPSEEK_SAVED_TTL_HOURS` | `24` | 保存文件的保留时长（小时）；启动时删除更早的文件 |
+| `DEEPSEEK_SUMMARY_MODEL` | `deepseek-flash` | `mode=summary` 配 `engine=llm` 时使用的对话模型 |
+| `DEEPSEEK_SUMMARY_MAX_INPUT_BYTES` | `400000` | 送给摘要模型的输入上限（字节）；超过的页面只发送开头部分，并在头部标注 `Note:` |
 
 ## 内容预算与限制
 
 - 所有工具输出按 UTF-8 字节计量，单次调用默认预算 18,000 字节，由 `DEEPSEEK_MAX_OUTPUT_BYTES` 配置（范围 4,000–45,000）。
 - 单次调用可用 `max_bytes` 把预算调小（至少 2,000），不能调大；`max_chars` 为兼容旧客户端保留，数值按字节读取。
-- 参数组合规则：显式的 `mode` 优先；没给 `mode` 但给了 `question` 时按 `mode=passages` 处理；`mode=passages` 必须给 `question`；`question` 只能用于 `passages` 和 `summary`，配其他模式会报错；`topk` 只在 `passages` 生效；`offset` 只用于 `content`，其余模式忽略。
+- 参数组合规则：显式的 `mode` 优先；没给 `mode` 但给了 `question` 时按 `mode=passages` 处理；`mode=passages` 必须给 `question`；`question` 只能用于 `passages` 和 `summary`，配其他模式会报错；`topk` 只在 `passages` 生效；`offset` 只用于 `content`，其余模式忽略；`engine` 只用于 `summary`，`extract` 免费，`llm` 产生 token 费用。
 - 头部回显的 URL（超过 1,000 字节）和很长的标题路径会被截短显示（带 `…`）；只影响显示，不影响 `offset` 和实际内容。
 - 长页面按块对齐分页，不会拆开 UTF-8 字符；非末页以 `Next: offset=N.` 结尾，带该 offset 再次调用 `deepseek_fetch` 即可续读。
 - 续读由内存缓存提供，不会再次请求 Fetch API，也不重复计费；缓存默认保留 30 分钟（`DEEPSEEK_CACHE_TTL_SECONDS`），超过 30 分钟后续读会重新抓取，并在页面头部标注 `Re-fetched`。
@@ -254,7 +259,7 @@ DeepSeek 官方工具价格（2026-11-13 公布）：
 | Search | **$0.75 / 1K 次请求** |
 | Fetch | **$0.75 / 1K 次请求** |
 
-本 MCP 只调用独立 Search / Fetch 接口，不产生模型 token 费用；如果直接使用 `deepseek_web_search` 会话工具，则还会产生 token 费用。
+默认只调用独立 Search / Fetch 接口，按请求计费；`deepseek_fetch` 的 `mode=summary` 配 `engine=llm` 会额外产生 Chat 模型（`DEEPSEEK_SUMMARY_MODEL`）的 token 费用，其余只按请求计费。如果直接使用 `deepseek_web_search` 会话工具，则还会产生 token 费用。
 
 ## 开发
 
@@ -272,7 +277,7 @@ go test ./...    # 全部测试（含 in-memory MCP 集成测试）
 go vet ./...
 ```
 
-测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、字节预算分页与续读、节视图、片段检索、提取式摘要、搜索片段与过滤条件、批量抓取与保存、MCP 工具列表与调用、API 错误透传。
+测试覆盖：鉴权头、请求体、可空字段、401 不重试、429 按 `Retry-After` 重试、5xx 重试上限、Fetch、URL 校验、字节预算分页与续读、节视图、片段检索、提取式摘要、模型摘要（engine=llm，测试服务器）、搜索片段与过滤条件、批量抓取与保存、MCP 工具列表与调用、API 错误透传。
 
 ## 故障排查
 

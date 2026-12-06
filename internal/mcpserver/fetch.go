@@ -37,7 +37,7 @@ type FetchInput struct {
 	MaxChars *int     `json:"max_chars,omitempty" jsonschema:"Legacy unit of max_bytes: the number is read as bytes (1000-200000)."`
 	Mode     string   `json:"mode,omitempty" jsonschema:"content (default), outline, passages or summary. Omitting mode selects passages when question is given."`
 	Section  string   `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
-	Question string   `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: also list the matching passages."`
+	Question string   `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: engine=extract also lists the matching passages; engine=llm answers it in the model digest and shows no Matches block."`
 	TopK     *int     `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
 	Engine   string   `json:"engine,omitempty" jsonschema:"Summary source, for mode=summary only: extract (default, free, instant) or llm (calls deepseek-flash: costs tokens and takes a few seconds)."`
 }

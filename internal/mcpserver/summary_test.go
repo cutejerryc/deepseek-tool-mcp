@@ -653,6 +653,15 @@ func (f *fakeSummarizer) Summarize(_ context.Context, text, question string, max
 	return f.text, f.err
 }
 
+// limitedFakeSummarizer is a fakeSummarizer that reports an input cap, so
+// rendering adds the truncation Note and a continue offset.
+type limitedFakeSummarizer struct {
+	*fakeSummarizer
+	limit int
+}
+
+func (f *limitedFakeSummarizer) MaxInputBytes() int { return f.limit }
+
 func TestRenderSummaryModel(t *testing.T) {
 	v := summaryDocument(t)
 	const digest = "The model digest."
@@ -745,48 +754,83 @@ func TestRenderSummaryModelFallback(t *testing.T) {
 func TestRenderSummaryModelBudget(t *testing.T) {
 	v := summaryDocument(t)
 	const digest = "The model digest."
-	fake := &fakeSummarizer{model: "fake-model", text: digest}
-	prevNeed := 0
-	for budget := 1; budget <= 400; budget++ {
-		text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", budget, CacheFresh, fake, engineLLM)
-		if err == nil {
-			if len(text) > budget {
-				t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
-			}
-			if !utf8.ValidString(text) {
-				t.Fatalf("budget %d: summary is not valid UTF-8", budget)
-			}
-			continue
-		}
-		var tooSmall *BudgetTooSmallError
-		if !errors.As(err, &tooSmall) {
-			t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
-		}
-		if tooSmall.Budget != budget {
-			t.Errorf("budget %d: BudgetTooSmallError.Budget = %d", budget, tooSmall.Budget)
-		}
-		if tooSmall.Need <= budget {
-			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
-		}
-		if prevNeed != 0 && tooSmall.Need != prevNeed {
-			t.Errorf("budget %d: Need = %d, want the stable %d", budget, tooSmall.Need, prevNeed)
-		}
-		prevNeed = tooSmall.Need
+	tests := []struct {
+		name       string
+		sum        summarizer
+		headerLine string
+		wantNote   string
+	}{
+		{
+			name:       "plain summarizer",
+			sum:        &fakeSummarizer{model: "fake-model", text: digest},
+			headerLine: "Summary (fake-model, 0 bytes)",
+		},
+		{
+			// The cap sits below the page length, so the header carries the
+			// Note line and the footer a continue offset; Need must grow with
+			// both, and the retry at Need must print them.
+			name:       "input limit note",
+			sum:        &limitedFakeSummarizer{fakeSummarizer: &fakeSummarizer{model: "fake-model", text: digest}, limit: 20},
+			headerLine: "Summary (fake-model, 0 bytes)",
+			wantNote:   "Note: only the first 20 of ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prevNeed := 0
+			for budget := 1; budget <= 400; budget++ {
+				text, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", budget, CacheFresh, tt.sum, engineLLM)
+				if err == nil {
+					if len(text) > budget {
+						t.Fatalf("budget %d: summary is %d bytes", budget, len(text))
+					}
+					if !utf8.ValidString(text) {
+						t.Fatalf("budget %d: summary is not valid UTF-8", budget)
+					}
+					continue
+				}
+				var tooSmall *BudgetTooSmallError
+				if !errors.As(err, &tooSmall) {
+					t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+				}
+				if tooSmall.Budget != budget {
+					t.Errorf("budget %d: BudgetTooSmallError.Budget = %d", budget, tooSmall.Budget)
+				}
+				if tooSmall.Need <= budget {
+					t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+				}
+				if prevNeed != 0 && tooSmall.Need != prevNeed {
+					t.Errorf("budget %d: Need = %d, want the stable %d", budget, tooSmall.Need, prevNeed)
+				}
+				prevNeed = tooSmall.Need
 
-		retry, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", tooSmall.Need, CacheFresh, fake, engineLLM)
-		if err != nil {
-			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
-		}
-		if len(retry) != tooSmall.Need {
-			t.Errorf("budget %d: retry at Need %d is %d bytes, want the minimal layout", budget, tooSmall.Need, len(retry))
-		}
-		if !strings.Contains(retry, "Summary (fake-model, 0 bytes)") {
-			t.Errorf("budget %d: retry at Need %d is not the minimal layout:\n%s", budget, tooSmall.Need, retry)
-		}
-		for _, unwanted := range []string{digest, "Outline:"} {
-			if strings.Contains(retry, unwanted) {
-				t.Errorf("budget %d: retry at Need %d contains %q:\n%s", budget, tooSmall.Need, unwanted, retry)
+				retry, err := renderSummary(context.Background(), v, "https://a.example", "", "", "", tooSmall.Need, CacheFresh, tt.sum, engineLLM)
+				if err != nil {
+					t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+				}
+				if len(retry) != tooSmall.Need {
+					t.Errorf("budget %d: retry at Need %d is %d bytes, want the minimal layout", budget, tooSmall.Need, len(retry))
+				}
+				if !strings.Contains(retry, tt.headerLine) {
+					t.Errorf("budget %d: retry at Need %d is not the minimal layout:\n%s", budget, tooSmall.Need, retry)
+				}
+				if tt.wantNote != "" {
+					if !strings.Contains(retry, tt.wantNote) {
+						t.Errorf("budget %d: retry at Need %d has no input-limit note:\n%s", budget, tooSmall.Need, retry)
+					}
+					if !strings.Contains(retry, "continue with offset=20") {
+						t.Errorf("budget %d: retry at Need %d has no continue offset:\n%s", budget, tooSmall.Need, retry)
+					}
+				}
+				for _, unwanted := range []string{digest, "Outline:"} {
+					if strings.Contains(retry, unwanted) {
+						t.Errorf("budget %d: retry at Need %d contains %q:\n%s", budget, tooSmall.Need, unwanted, retry)
+					}
+				}
 			}
-		}
+			if prevNeed == 0 {
+				t.Fatal("no budget in the sweep was too small; the retry assertions never ran")
+			}
+		})
 	}
 }

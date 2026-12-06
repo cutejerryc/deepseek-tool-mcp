@@ -2,9 +2,11 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,67 @@ import (
 
 // returnedLineRE parses the result count from the deepseek_search header.
 var returnedLineRE = regexp.MustCompile(`Returned: (\d+)`)
+
+// filteredSearchURLs returns the URL lines of a filtered search result. A
+// result that counted at least one item must name at least one URL; asserting
+// nothing in that case would hide a broken response.
+func filteredSearchURLs(text string, returned int) ([]string, error) {
+	var urls []string
+	for _, line := range strings.Split(text, "\n") {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "URL: "); ok {
+			urls = append(urls, value)
+		}
+	}
+	if returned > 0 && len(urls) == 0 {
+		return nil, fmt.Errorf("Returned: %d but the result has no URL lines", returned)
+	}
+	return urls, nil
+}
+
+func TestFilteredSearchURLs(t *testing.T) {
+	tests := []struct {
+		name     string
+		text     string
+		returned int
+		want     []string
+		wantErr  bool
+	}{
+		{
+			name:     "results name their URLs",
+			text:     "Returned: 2\nURL: https://api-docs.deepseek.com/a\nURL: https://api-docs.deepseek.com/b",
+			returned: 2,
+			want:     []string{"https://api-docs.deepseek.com/a", "https://api-docs.deepseek.com/b"},
+		},
+		{
+			name:     "no results need no URL",
+			text:     "Returned: 0",
+			returned: 0,
+		},
+		{
+			name:     "results without URL lines are an error",
+			text:     "Returned: 2\nTitle: A",
+			returned: 2,
+			wantErr:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := filteredSearchURLs(tt.text, tt.returned)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("filteredSearchURLs = %v, want an error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("filteredSearchURLs: %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("filteredSearchURLs = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 // TestSmokeLive exercises both tools against the real DeepSeek API. Opt in with DEEPSEEK_SMOKE=1 and DEEPSEEK_API_KEY; it costs a few cents.
 func TestSmokeLive(t *testing.T) {
@@ -57,11 +120,9 @@ func TestSmokeLive(t *testing.T) {
 		t.Fatalf("deepseek_search result has no Returned line: %d bytes", len(searchText))
 	}
 	returned := mustAtoi(t, m[1])
-	var searchURLs []string
-	for _, line := range strings.Split(searchText, "\n") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line), "URL: "); ok {
-			searchURLs = append(searchURLs, value)
-		}
+	searchURLs, err := filteredSearchURLs(searchText, returned)
+	if err != nil {
+		t.Errorf("deepseek_search: %v", err)
 	}
 	t.Logf("deepseek_search filtered: %d bytes, %d results, %d URL lines", len(searchText), returned, len(searchURLs))
 	if len(searchText) > DefaultMaxOutputBytes {
@@ -169,6 +230,21 @@ func TestSmokeLive(t *testing.T) {
 	}
 	if !strings.Contains(summaryText, "Summary (extractive") {
 		t.Error("deepseek_fetch mode=summary result has no extractive summary line")
+	}
+
+	// One real chat completion: the model writes the digest, so its title must
+	// name the configured summary model.
+	llmSummary := callLiveTool(t, session, fetchToolName, map[string]any{"url": url, "mode": "summary", "engine": "llm"})
+	if llmSummary.IsError {
+		t.Fatalf("deepseek_fetch mode=summary engine=llm returned an error: %s", toolText(t, llmSummary))
+	}
+	llmText := toolText(t, llmSummary)
+	t.Logf("deepseek_fetch mode=summary engine=llm: %d bytes", len(llmText))
+	if len(llmText) > summaryMaxBytes {
+		t.Errorf("deepseek_fetch mode=summary engine=llm returned %d bytes, over the %d-byte cap", len(llmText), summaryMaxBytes)
+	}
+	if want := "Summary (" + cfg.SummaryModel; !strings.Contains(llmText, want) {
+		t.Errorf("deepseek_fetch mode=summary engine=llm result has no %q line", want)
 	}
 
 	// The first URL is cached from the steps above; the second is a real fetch
