@@ -994,6 +994,7 @@ func TestRenderBatchConvertsItemThatCannotFit(t *testing.T) {
 		{url: longURL, doc: markdown.Parse("Big", "hello\n"), status: CacheFresh},
 	}
 	opts := fetchOptions{budget: 2000, mode: modeContent}
+	allow := (opts.budget - 2*(len(items)-1)) / len(items)
 
 	text, err := renderBatch(context.Background(), items, opts, true)
 	if err != nil {
@@ -1002,8 +1003,15 @@ func TestRenderBatchConvertsItemThatCannotFit(t *testing.T) {
 	if !strings.Contains(text, "## [1/2] Small") {
 		t.Errorf("renderBatch missing the item that fits its share:\n%s", text)
 	}
-	if !strings.Contains(text, "## [2/2] ") || !strings.Contains(text, "ERROR: Budget ") {
+	if !strings.Contains(text, "## [2/2] https://example.com/") {
 		t.Errorf("renderBatch did not turn the over-budget item into an error entry:\n%s", text)
+	}
+	idx := strings.Index(text, "## [2/2] ")
+	if idx < 0 {
+		t.Fatalf("renderBatch has no entry for the converted item:\n%s", text)
+	}
+	if entry := text[idx:]; len(entry) > allow {
+		t.Errorf("converted entry is %d bytes, over the %d-byte cap", len(entry), allow)
 	}
 	if len(text) > opts.budget {
 		t.Errorf("renderBatch is %d bytes, over the %d-byte budget", len(text), opts.budget)

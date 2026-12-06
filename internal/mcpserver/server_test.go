@@ -93,6 +93,11 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				_, _ = io.WriteString(w, `{"title":"Guide","content":"# Guide\n\nintro\n\n## Steps\n\nstep one\n\nstep two\n\n# API\n\napi text\n"}`)
 				return
 			}
+			if strings.HasPrefix(body.URL, "https://example.com/fail/") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"message":"`+strings.Repeat("e", maxErrorBytes)+`","type":"not_found_error"}}`)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":{"message":"not found","type":"not_found_error"}}`)
 		default:
@@ -696,6 +701,54 @@ func TestMCPFetchBatch(t *testing.T) {
 		}
 		if got := api.fetchCalls.Load(); got != 0 {
 			t.Errorf("fetch called %d times, want 0", got)
+		}
+	})
+
+	t.Run("long URL fits a reduced budget", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		const prefix = "https://example.com/long/"
+		longURL := prefix + strings.Repeat("a", 4000-len(prefix))
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls":      []string{longURL},
+			"max_chars": 1000,
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.HasPrefix(text, "## [1/1] https://example.com/long/") {
+			t.Errorf("fetch text did not turn the over-budget item into an error entry:\n%s", text)
+		}
+		if len(text) > 1000 {
+			t.Errorf("fetch text is %d bytes, over the 1000-byte budget", len(text))
+		}
+	})
+
+	t.Run("failure entries stay within the budget", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		session := newTestSession(t, newTestClient(t, apiServer.URL))
+
+		long := func(prefix string) string {
+			return prefix + strings.Repeat("a", 4000-len(prefix))
+		}
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls": []string{
+				long("https://example.com/fail/1/"),
+				long("https://example.com/fail/2/"),
+			},
+			"max_bytes": 4000,
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "ERROR: deepseek_fetch failed") {
+			t.Errorf("fetch text missing the failure entries:\n%s", text)
+		}
+		if len(text) > 4000 {
+			t.Errorf("fetch text is %d bytes, over the 4000-byte budget", len(text))
 		}
 	})
 }

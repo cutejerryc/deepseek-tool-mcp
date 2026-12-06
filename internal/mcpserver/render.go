@@ -134,11 +134,12 @@ func titleLine(label, title string) string {
 }
 
 // renderBatch renders the items of one deepseek_fetch call, joined by blank
-// lines. An item that failed prints as an error entry; the budget left after
-// those entries and the blank lines between all entries is split evenly
-// between the items that still have a document. An item whose share cannot
-// hold its document becomes an error entry and the split repeats until every
-// share fits. labelled marks a call that gave urls, whose entries carry their
+// lines. An item that failed prints as an error entry, truncated to its even
+// share of the budget so the whole result fits; the budget left after those
+// entries and the blank lines between all entries is split evenly between the
+// items that still have a document. An item whose share cannot hold its
+// document becomes an error entry and the split repeats until every share
+// fits. labelled marks a call that gave urls, whose entries carry their
 // [i/n] label even when deduplication left one URL.
 func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labelled bool) (string, error) {
 	labels := make([]string, len(items))
@@ -148,17 +149,23 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		}
 	}
 
-	failText := make([]string, len(items))
+	failEntries := make([]string, len(items))
+	failed := make([]bool, len(items))
+	// A failure entry may take at most an even share of the budget left after
+	// the blank lines between entries; the split below uses the truncated
+	// sizes, so the entries and separators together stay within the budget.
+	allow := (opts.budget - 2*(len(items)-1)) / len(items)
 	for i, item := range items {
 		if item.err != nil {
-			failText[i] = toolFailure(fetchToolName, item.err).Error()
+			failed[i] = true
+			failEntries[i] = truncateBytes(failureEntry(labels[i], item.url, toolFailure(fetchToolName, item.err).Error()), allow)
 		}
 	}
 
 	// A call that gave url keeps its old behavior: a fetch error is the call's
 	// error and the document gets the whole budget.
 	if !labelled && len(items) == 1 {
-		if failText[0] != "" {
+		if failed[0] {
 			return "", toolFailure(fetchToolName, items[0].err)
 		}
 		return renderDocument(ctx, items[0].doc, items[0].url, "", opts, items[0].status)
@@ -169,8 +176,8 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 		failBytes := 0
 		pending := make([]int, 0, len(items))
 		for i := range items {
-			if failText[i] != "" {
-				failBytes += len(failureEntry(labels[i], items[i].url, failText[i]))
+			if failed[i] {
+				failBytes += len(failEntries[i])
 			} else {
 				pending = append(pending, i)
 			}
@@ -192,7 +199,8 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 				}
 				// The item cannot hold its share; print it as an error entry
 				// and split the remaining budget again without it.
-				failText[i] = err.Error()
+				failed[i] = true
+				failEntries[i] = truncateBytes(failureEntry(labels[i], items[i].url, err.Error()), allow)
 				converted = true
 				continue
 			}
@@ -205,8 +213,8 @@ func renderBatch(ctx context.Context, items []batchItem, opts fetchOptions, labe
 
 	entries := make([]string, len(items))
 	for i := range items {
-		if failText[i] != "" {
-			entries[i] = failureEntry(labels[i], items[i].url, failText[i])
+		if failed[i] {
+			entries[i] = failEntries[i]
 		} else {
 			entries[i] = texts[i]
 		}
