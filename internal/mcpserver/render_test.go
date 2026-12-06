@@ -341,103 +341,33 @@ func TestRenderContentWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 
 func TestRenderContentSectionWalkNeverExceedsBudgetOrLosesText(t *testing.T) {
 	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。", 600) + "\n\n## Reference\n\nc\n"
-	doc := markdown.Parse("", longDoc)
-	part, err := resolveView(doc, "API > Quick start")
-	if err != nil {
-		t.Fatalf("resolveView: %v", err)
-	}
-	const url = "https://a.example"
-	sectionBody := doc.Markdown[part.from:part.to]
-	nextRE := regexp.MustCompile(`Next: offset=(\d+) section="API > Quick start"\.$`)
-
-	for _, budget := range []int{1000, 1400, 1700, 3000} {
-		t.Run(fmt.Sprintf("budget %d", budget), func(t *testing.T) {
-			var walked strings.Builder
-			offset := 0
-			for pages := 1; ; pages++ {
-				if pages > 100 {
-					t.Fatalf("offset %d: more than 100 pages", offset)
-				}
-				text, err := renderContent(part, url, "", "", offset, budget, CacheFresh)
-				if err != nil {
-					t.Fatalf("offset %d: %v", offset, err)
-				}
-				if len(text) > budget {
-					t.Fatalf("offset %d: page is %d bytes, over the %d-byte budget", offset, len(text), budget)
-				}
-				if !utf8.ValidString(text) {
-					t.Fatalf("offset %d: page is not valid UTF-8", offset)
-				}
-
-				m := bytesLineRE.FindStringSubmatch(text)
-				if m == nil {
-					t.Fatalf("offset %d: page has no Bytes line:\n%s", offset, text)
-				}
-				start, end := mustAtoi(t, m[1]), mustAtoi(t, m[2])
-				wantStart := offset
-				if offset == 0 {
-					wantStart = part.from
-				}
-				if start != wantStart {
-					t.Fatalf("page header starts at %d, want %d:\n%s", start, wantStart, text)
-				}
-				if got := mustAtoi(t, m[3]); got != doc.ContentEnd() {
-					t.Errorf("page header total = %d, want %d", got, doc.ContentEnd())
-				}
-				if !utf8.ValidString(doc.Markdown[start:end]) {
-					t.Fatalf("page range %d–%d is not valid UTF-8", start, end)
-				}
-
-				if body, want := textBetweenRules(t, text), strings.Trim(doc.Markdown[start:end], "\n"); body != want {
-					t.Fatalf("body of the page at %d does not match the section text:\ngot:\n%q\nwant:\n%q", offset, body, want)
-				}
-				walked.WriteString(doc.Markdown[start:end])
-
-				if strings.HasSuffix(text, "End of section.") {
-					if end != part.to {
-						t.Fatalf("the last page ends at %d, want the section end %d", end, part.to)
-					}
-					if want := fmt.Sprintf("Bytes %d–%d of %d (100%%)", start, part.to, doc.ContentEnd()); !strings.Contains(text, want) {
-						t.Errorf("the last page header is not %q:\n%s", want, text)
-					}
-					break
-				}
-
-				next, ok := nextOffsetFromPage(text)
-				if !ok {
-					t.Fatalf("offset %d: page continues but has no Next line:\n%s", offset, text)
-				}
-				if nextRE.FindStringSubmatch(text) == nil {
-					t.Errorf("offset %d: page Next line does not name the section:\n%s", offset, text)
-				}
-				if next != end {
-					t.Fatalf("page Next offset = %d, want its end %d:\n%s", next, end, text)
-				}
-				offset = next
-			}
-			if got, want := walked.String(), sectionBody; got != want {
-				t.Errorf("walked section is %d bytes, want %d", len(got), len(want))
-			}
-		})
-	}
+	checkSectionWalk(t, markdown.Parse("", longDoc), "API > Quick start", []int{1000, 1400, 1700, 3000})
 }
 
 // TestRenderContentSectionWalkMultiLine walks a section whose body is many
 // short lines, so every page but the last ends on a line boundary. The
-// single-line fixture of TestRenderContentSectionWalkNeverExceedsBudgetOrLosesText
-// only exercises hard cuts inside one block.
+// single-line fixture above only exercises hard cuts inside one block.
 func TestRenderContentSectionWalkMultiLine(t *testing.T) {
 	longDoc := "# API\n\n## Quick start\n\n" + strings.Repeat("步骤说明。\n", 600) + "\n## Reference\n\nc\n"
-	doc := markdown.Parse("", longDoc)
-	part, err := resolveView(doc, "API > Quick start")
+	checkSectionWalk(t, markdown.Parse("", longDoc), "API > Quick start", []int{1000, 1400, 1700, 3000})
+}
+
+// checkSectionWalk walks the section of doc from its start to its end at every
+// budget. Each page must fit the budget, be valid UTF-8, match its source
+// slice, continue at its end with a Next line naming the section, and the last
+// page must end with End of section. and a 100% Bytes line. The page bodies
+// must concatenate to the whole section body.
+func checkSectionWalk(t *testing.T, doc *markdown.Doc, section string, budgets []int) {
+	t.Helper()
+	part, err := resolveView(doc, section)
 	if err != nil {
-		t.Fatalf("resolveView: %v", err)
+		t.Fatalf("resolveView(%q): %v", section, err)
 	}
 	const url = "https://a.example"
 	sectionBody := doc.Markdown[part.from:part.to]
-	nextRE := regexp.MustCompile(`Next: offset=(\d+) section="API > Quick start"\.$`)
+	nextRE := regexp.MustCompile(`Next: offset=(\d+) section="` + regexp.QuoteMeta(part.section) + `"\.$`)
 
-	for _, budget := range []int{1000, 1400, 1700, 3000} {
+	for _, budget := range budgets {
 		t.Run(fmt.Sprintf("budget %d", budget), func(t *testing.T) {
 			var walked strings.Builder
 			offset := 0
