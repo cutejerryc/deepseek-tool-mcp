@@ -69,6 +69,30 @@ func TestSaveDocument(t *testing.T) {
 	}
 }
 
+func TestSaveDocumentRemovesTempFileWhenRenameFails(t *testing.T) {
+	dir := t.TempDir()
+	const rawURL = "https://a.example/x"
+	sum := sha256.Sum256([]byte(rawURL))
+	target := filepath.Join(dir, hex.EncodeToString(sum[:8])+".md")
+	// A directory at the target path makes os.Rename fail.
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatalf("mkdir target: %v", err)
+	}
+
+	if _, err := saveDocument(dir, rawURL, "# T\n"); err == nil {
+		t.Fatal("saveDocument over a directory succeeded, want a rename error")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Errorf("temporary file %q left behind after a failed save", entry.Name())
+		}
+	}
+}
+
 func TestSaveDocumentLinesMatchMarkdownCountLines(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
@@ -152,6 +176,42 @@ func TestCleanupSaved(t *testing.T) {
 	}
 }
 
+func TestCleanupSavedSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	old := now.Add(-25 * time.Hour)
+
+	// Positive control: an expired regular saved file is removed.
+	oldSaved := filepath.Join(dir, "0123456789abcdef.md")
+	if err := os.WriteFile(oldSaved, []byte("old"), 0o600); err != nil {
+		t.Fatalf("write old saved file: %v", err)
+	}
+	if err := os.Chtimes(oldSaved, old, old); err != nil {
+		t.Fatalf("chtimes old saved file: %v", err)
+	}
+
+	target := filepath.Join(dir, "target.md")
+	if err := os.WriteFile(target, []byte("target"), 0o600); err != nil {
+		t.Fatalf("write target: %v", err)
+	}
+	link := filepath.Join(dir, "fedcba9876543210.md")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("os.Symlink is not permitted on this system: %v", err)
+	}
+
+	if err := cleanupSaved(dir, 24*time.Hour, now); err != nil {
+		t.Fatalf("cleanupSaved: %v", err)
+	}
+	if _, err := os.Stat(oldSaved); !os.IsNotExist(err) {
+		t.Errorf("cleanup kept the expired saved file %s", oldSaved)
+	}
+	for _, kept := range []string{link, target} {
+		if _, err := os.Lstat(kept); err != nil {
+			t.Errorf("cleanup removed %s: %v", kept, err)
+		}
+	}
+}
+
 func TestMCPFetchSave(t *testing.T) {
 	t.Run("saves the page and names the file", func(t *testing.T) {
 		_, apiServer := newFakeAPI(t)
@@ -228,6 +288,75 @@ func TestMCPFetchSave(t *testing.T) {
 		}
 		if count != 2 {
 			t.Errorf("cache directory holds %d .md files, want 2", count)
+		}
+	})
+
+	t.Run("outline mode saves the whole markdown", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		cfg := DefaultConfig()
+		cfg.CacheDir = t.TempDir()
+		session := newTestSession(t, newTestClient(t, apiServer.URL), cfg)
+
+		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/sections", "mode": "outline", "save": true})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		if text := toolText(t, res); !strings.Contains(text, "Saved: ") {
+			t.Errorf("fetch text has no Saved line:\n%s", text)
+		}
+
+		sum := sha256.Sum256([]byte("https://example.com/sections"))
+		path := filepath.Join(cfg.CacheDir, hex.EncodeToString(sum[:8])+".md")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read saved file: %v", err)
+		}
+		const want = "# Guide\n\nintro\n\n## Steps\n\nstep one\n\nstep two\n\n# API\n\napi text\n"
+		if string(data) != want {
+			t.Errorf("saved file holds %q (%d bytes), want the whole document Markdown (%d bytes)", data, len(data), len(want))
+		}
+	})
+
+	t.Run("failed batch items are not saved", func(t *testing.T) {
+		_, apiServer := newFakeAPI(t)
+		cfg := DefaultConfig()
+		cfg.CacheDir = t.TempDir()
+		session := newTestSession(t, newTestClient(t, apiServer.URL), cfg)
+
+		res := callTool(t, session, fetchToolName, map[string]any{
+			"urls": []string{"https://example.com/page", "https://example.com/missing"},
+			"save": true,
+		})
+		if res.IsError {
+			t.Fatalf("tool error: %s", toolText(t, res))
+		}
+		text := toolText(t, res)
+		if !strings.Contains(text, "## [2/2] https://example.com/missing") || !strings.Contains(text, "ERROR: ") {
+			t.Errorf("fetch text does not show the failed second item:\n%s", text)
+		}
+		if got := strings.Count(text, "Saved: "); got != 1 {
+			t.Errorf("fetch text has %d Saved lines, want 1:\n%s", got, text)
+		}
+
+		entries, err := os.ReadDir(cfg.CacheDir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		var saved []string
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".md") {
+				saved = append(saved, entry.Name())
+			}
+		}
+		sum := sha256.Sum256([]byte("https://example.com/page"))
+		want := hex.EncodeToString(sum[:8]) + ".md"
+		if len(saved) != 1 || saved[0] != want {
+			t.Errorf("cache directory holds %v, want only %s", saved, want)
+		}
+		failedSum := sha256.Sum256([]byte("https://example.com/missing"))
+		failedPath := filepath.Join(cfg.CacheDir, hex.EncodeToString(failedSum[:8])+".md")
+		if _, err := os.Stat(failedPath); !os.IsNotExist(err) {
+			t.Errorf("the failed URL left a saved file at %s", failedPath)
 		}
 	})
 

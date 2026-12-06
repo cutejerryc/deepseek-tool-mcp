@@ -108,13 +108,18 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 	return api, server
 }
 
-// newTestClient returns a DeepSeek client that talks to baseURL.
-func newTestClient(t *testing.T, baseURL string) *deepseek.Client {
+// newTestClient returns a DeepSeek client that talks to baseURL. A timeout
+// overrides the default five-second per-attempt timeout.
+func newTestClient(t *testing.T, baseURL string, timeout ...time.Duration) *deepseek.Client {
 	t.Helper()
+	limit := 5 * time.Second
+	if len(timeout) > 0 {
+		limit = timeout[0]
+	}
 	client, err := deepseek.New(deepseek.Options{
 		APIKey:      "test-key",
 		BaseURL:     baseURL,
-		Timeout:     5 * time.Second,
+		Timeout:     limit,
 		MaxAttempts: 1,
 		UserAgent:   "test",
 	})
@@ -775,29 +780,12 @@ func newBlockingAPI(t *testing.T) *httptest.Server {
 	return server
 }
 
-// newTimeoutClient returns a client that talks to baseURL with its own
-// per-attempt timeout.
-func newTimeoutClient(t *testing.T, baseURL string, timeout time.Duration) *deepseek.Client {
-	t.Helper()
-	client, err := deepseek.New(deepseek.Options{
-		APIKey:      "test-key",
-		BaseURL:     baseURL,
-		Timeout:     timeout,
-		MaxAttempts: 1,
-		UserAgent:   "test",
-	})
-	if err != nil {
-		t.Fatalf("deepseek.New: %v", err)
-	}
-	return client
-}
-
 func TestMCPFetchTimeouts(t *testing.T) {
 	t.Run("call deadline", func(t *testing.T) {
 		apiServer := newBlockingAPI(t)
 		cfg := DefaultConfig()
 		cfg.FetchDeadline = 100 * time.Millisecond
-		session := newTestSession(t, newTimeoutClient(t, apiServer.URL, 5*time.Second), cfg)
+		session := newTestSession(t, newTestClient(t, apiServer.URL, 5*time.Second), cfg)
 
 		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page"})
 		if !res.IsError {
@@ -815,7 +803,7 @@ func TestMCPFetchTimeouts(t *testing.T) {
 		apiServer := newBlockingAPI(t)
 		cfg := DefaultConfig()
 		cfg.FetchDeadline = 5 * time.Second
-		session := newTestSession(t, newTimeoutClient(t, apiServer.URL, 100*time.Millisecond), cfg)
+		session := newTestSession(t, newTestClient(t, apiServer.URL, 100*time.Millisecond), cfg)
 
 		res := callTool(t, session, fetchToolName, map[string]any{"url": "https://example.com/page"})
 		if !res.IsError {
