@@ -31,7 +31,7 @@ func renderPassages(v view, url, label, extra string, question string, topk, bud
 		return out, nil
 	}
 
-	footer := passageFooter(passages[0], topk)
+	footer := passageFooter(v, passages[0], topk)
 	// fixed returns the byte size of everything outside the passage texts.
 	fixed := func(n int) int {
 		size := len(passageHeader(v, url, label, extra, question, n, topk, status)) + 2
@@ -102,10 +102,10 @@ func passageLabel(p markdown.Passage) string {
 }
 
 // passageFooter renders the hints after the last passage. A heading path that
-// is too long to suggest is left out; a clipped path would not resolve.
-func passageFooter(first markdown.Passage, topk int) string {
+// is too long to suggest or does not resolve is left out.
+func passageFooter(v view, first markdown.Passage, topk int) string {
 	parts := make([]string, 0, 2)
-	if first.Heading != "" && suggestable(first.Heading) {
+	if v.suggests(first.Heading) {
 		parts = append(parts, fmt.Sprintf("Read the whole section: section=\"%s\".", first.Heading))
 	}
 	if topk < maxTopK {

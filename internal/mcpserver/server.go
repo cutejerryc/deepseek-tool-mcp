@@ -90,7 +90,7 @@ func New(client *deepseek.Client, cfg Config, version string, logger *log.Logger
 			"offset to continue from the cached copy (no extra fetch cost). urls fetches up to 5 pages and splits the budget evenly " +
 			"between them; give either url or urls. mode=outline lists headings with byte ranges and sizes; mode=passages (or question " +
 			"without mode) returns the passages matching question=\"<text>\" (topk 1-5, default 3); mode=summary returns a short " +
-			"digest (at most 3000 bytes; engine=llm uses a model, costing tokens); outline, passages and summary ignore offset. " +
+			"digest (usually at most 3000 bytes; engine=llm uses a model, costing tokens); outline, passages and summary ignore offset. " +
 			"section=\"<heading or path>\" reads only that section. save=true also writes the full Markdown of each page to a local file " +
 			"and returns its path; read or grep that file for the complete text. max_bytes only lowers the configured budget " +
 			"(default 18000, minimum 2000). max_chars is the legacy unit of max_bytes, read as bytes (1000-200000).",

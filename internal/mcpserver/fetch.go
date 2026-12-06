@@ -39,7 +39,7 @@ type FetchInput struct {
 	Section  string   `json:"section,omitempty" jsonschema:"Read only this section: a heading such as \"Quick start\" or a path such as \"Guide > Quick start\". Case and spaces are ignored."`
 	Question string   `json:"question,omitempty" jsonschema:"What to find in the page. Without mode: return the passages that match it instead of page text. With mode=summary: engine=extract also lists the matching passages; engine=llm answers it in the model digest and shows no Matches block."`
 	TopK     *int     `json:"topk,omitempty" jsonschema:"Number of passages to return (1-5). Default 3."`
-	Engine   string   `json:"engine,omitempty" jsonschema:"Summary source, for mode=summary only: extract (default, free, instant) or llm (calls deepseek-flash: costs tokens and takes a few seconds)."`
+	Engine   string   `json:"engine,omitempty" jsonschema:"Summary source, for mode=summary only: extract (default, free, instant) or llm (calls the configured summary model, DEEPSEEK_SUMMARY_MODEL: costs tokens and takes a few seconds)."`
 }
 
 // fetchMode selects which view of a fetched document deepseek_fetch returns.

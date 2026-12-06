@@ -124,6 +124,56 @@ func TestRenderContentOffsetAtEnd(t *testing.T) {
 	}
 }
 
+func TestRenderContentSplitPageNotesTheCut(t *testing.T) {
+	// One 400-byte block cannot fit: the page stops inside it and must say so
+	// before the Next line.
+	doc := markdown.Parse("S", strings.Repeat("z", 400)+"\n")
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 0, 250, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	if !strings.Contains(text, splitNote) {
+		t.Errorf("page cut inside a block has no split note:\n%s", text)
+	}
+	if strings.Count(text, splitNote) != 1 {
+		t.Errorf("page prints the split note %d times:\n%s", strings.Count(text, splitNote), text)
+	}
+	if !strings.Contains(text, "Next: offset=") {
+		t.Errorf("split page has no Next line:\n%s", text)
+	}
+	if body := textBetweenRules(t, text); body == "" {
+		t.Errorf("split page has no body:\n%s", text)
+	}
+	if len(text) > 250 {
+		t.Errorf("split page is %d bytes, over the 250-byte budget", len(text))
+	}
+	if !utf8.ValidString(text) {
+		t.Error("split page is not valid UTF-8")
+	}
+}
+
+func TestRenderContentBlankGapPageHasNoBody(t *testing.T) {
+	// Offset 15 lands in the blank line after "# B", and the page stops at the
+	// block start: the body is empty but the page continues at offset 16.
+	doc := markdown.Parse("", "# A\n\nfirst\n\n# B\n\nsecond\n")
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 15, 90, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent: %v", err)
+	}
+	if body := textBetweenRules(t, text); body != "" {
+		t.Errorf("blank-gap page body = %q, want empty:\n%s", body, text)
+	}
+	if !strings.Contains(text, "Next: offset=16.") {
+		t.Errorf("blank-gap page has no Next line at the block start:\n%s", text)
+	}
+	if len(text) > 90 {
+		t.Errorf("blank-gap page is %d bytes, over the 90-byte budget", len(text))
+	}
+	if !utf8.ValidString(text) {
+		t.Error("blank-gap page is not valid UTF-8")
+	}
+}
+
 func TestRenderContentSection(t *testing.T) {
 	doc := markdown.Parse("", sectionDoc)
 	part, err := resolveView(doc, "API > Quick start")
@@ -270,6 +320,46 @@ func TestRenderContentBudgetTooSmall(t *testing.T) {
 	}
 	if !strings.HasPrefix(err.Error(), "Budget 200 bytes is too small") {
 		t.Errorf("error text = %q, want the BudgetTooSmallError message", err)
+	}
+}
+
+func TestRenderContentEmptyDocumentPlaceholder(t *testing.T) {
+	doc := markdown.Parse("E", "")
+	// Find the least budget that renders the empty document.
+	floor := 0
+	for budget := 1; budget <= 500; budget++ {
+		if _, err := renderContent(documentView(doc), "https://a.example", "", "", 0, budget, CacheFresh); err == nil {
+			floor = budget
+			break
+		}
+	}
+	if floor == 0 {
+		t.Fatal("no budget up to 500 rendered the empty document")
+	}
+
+	text, err := renderContent(documentView(doc), "https://a.example", "", "", 0, floor, CacheFresh)
+	if err != nil {
+		t.Fatalf("renderContent at the floor %d: %v", floor, err)
+	}
+	if body := textBetweenRules(t, text); body != emptyContent {
+		t.Errorf("empty document body = %q, want %q:\n%s", body, emptyContent, text)
+	}
+	// A whole document that fits needs no footer or Next line.
+	if strings.Contains(text, "Next:") || strings.Contains(text, "End of document.") {
+		t.Errorf("whole empty document has a footer:\n%s", text)
+	}
+	if len(text) != floor {
+		t.Errorf("empty document is %d bytes at its floor %d, want equality", len(text), floor)
+	}
+
+	// One byte below the floor reports the floor as Need.
+	below, err := renderContent(documentView(doc), "https://a.example", "", "", 0, floor-1, CacheFresh)
+	var tooSmall *BudgetTooSmallError
+	if !errors.As(err, &tooSmall) {
+		t.Fatalf("renderContent below the floor returned %q, err %v, want *BudgetTooSmallError", below, err)
+	}
+	if tooSmall.Need != floor {
+		t.Errorf("below the floor Need = %d, want the floor %d", tooSmall.Need, floor)
 	}
 }
 
@@ -986,6 +1076,55 @@ func TestRenderExtraHeaderLine(t *testing.T) {
 	})
 }
 
+func TestRenderRefetchNotes(t *testing.T) {
+	doc := markdown.Parse("T", "body\n")
+	v := documentView(doc)
+	tests := []struct {
+		name   string
+		status CacheStatus
+		want   string
+		absent string
+	}{
+		{
+			name:   "expired",
+			status: CacheRefetched,
+			want:   "Re-fetched: the cached copy had expired.",
+			absent: "Re-fetched: the page changed since the previous fetch.",
+		},
+		{
+			name:   "changed",
+			status: CacheChanged,
+			want:   "Re-fetched: the page changed since the previous fetch.",
+			absent: "Re-fetched: the cached copy had expired.",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := renderContent(v, "https://a.example", "", "", 0, 2000, tt.status)
+			if err != nil {
+				t.Fatalf("renderContent: %v", err)
+			}
+			if !strings.Contains(out, "\n"+tt.want+"\n") {
+				t.Errorf("output missing the %s note:\n%s", tt.name, out)
+			}
+			if strings.Contains(out, tt.absent) {
+				t.Errorf("output prints the other refetch note:\n%s", out)
+			}
+		})
+	}
+
+	// A fresh fetch and a cache hit add no note.
+	for _, status := range []CacheStatus{CacheFresh, CacheHit} {
+		out, err := renderContent(v, "https://a.example", "", "", 0, 2000, status)
+		if err != nil {
+			t.Fatalf("renderContent: %v", err)
+		}
+		if strings.Contains(out, "Re-fetched:") {
+			t.Errorf("status %s adds a refetch note:\n%s", status, out)
+		}
+	}
+}
+
 func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 	const url = "https://a.example"
 	heading := strings.Repeat("h", 1000) // longer than suggestPathMax
@@ -1063,6 +1202,86 @@ func TestRenderFootersSkipUnsuggestablePath(t *testing.T) {
 	if strings.Contains(summary, "Read a section") || strings.Contains(summary, `section="`) {
 		t.Errorf("summary suggests an unsuggestable section:\n%s", summary)
 	}
+}
+
+func TestRenderSkipsSectionsWithGreaterThan(t *testing.T) {
+	// ResolveSection splits on ">", so a heading path that contains one can
+	// never be resolved and must not be offered as section="...".
+	const heading = "Input > Output"
+	md := "## " + heading + "\n\nneedle " + strings.Repeat("x", 3000) + "\n\n## After\n\nshort\n"
+	doc := markdown.Parse("", md)
+	v := documentView(doc)
+	const url = "https://a.example"
+
+	requireNoSectionHint := func(t *testing.T, out string) {
+		t.Helper()
+		if strings.Contains(out, `section="`) || strings.Contains(out, "Read a section:") || strings.Contains(out, "Read the whole section:") {
+			t.Errorf("output suggests an unresolvable section:\n%s", out)
+		}
+	}
+
+	t.Run("content first page", func(t *testing.T) {
+		out, err := renderContent(v, url, "", "", 0, 800, CacheFresh)
+		if err != nil {
+			t.Fatalf("renderContent: %v", err)
+		}
+		requireNoSectionHint(t, out)
+		for _, want := range []string{"Next: offset=", "Specific fact: question="} {
+			if !strings.Contains(out, want) {
+				t.Errorf("content footer dropped %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("content section", func(t *testing.T) {
+		sec := doc.Sections[0]
+		to := sec.End
+		if end := doc.ContentEnd(); to > end {
+			to = end
+		}
+		part := view{doc: doc, from: sec.Start, to: to, section: sec.Heading.Path}
+		out, err := renderContent(part, url, "", "", 0, 800, CacheFresh)
+		if err != nil {
+			t.Fatalf("renderContent: %v", err)
+		}
+		requireNoSectionHint(t, out)
+		if !regexp.MustCompile(`Next: offset=\d+\.$`).MatchString(out) {
+			t.Errorf("section footer is not a plain Next line:\n%s", out)
+		}
+	})
+
+	t.Run("outline", func(t *testing.T) {
+		out, err := renderOutline(v, url, "", "", 18000, CacheFresh)
+		if err != nil {
+			t.Fatalf("renderOutline: %v", err)
+		}
+		requireNoSectionHint(t, out)
+		if !strings.Contains(out, "Ask a question:") {
+			t.Errorf("outline footer is not the heading-less form:\n%s", out)
+		}
+	})
+
+	t.Run("passages", func(t *testing.T) {
+		out, err := renderPassages(v, url, "", "", "needle", 3, 18000, CacheFresh)
+		if err != nil {
+			t.Fatalf("renderPassages: %v", err)
+		}
+		requireNoSectionHint(t, out)
+		if !strings.Contains(out, "needle") {
+			t.Errorf("passages output dropped the matching passage:\n%s", out)
+		}
+	})
+
+	t.Run("summary", func(t *testing.T) {
+		out, err := renderSummary(context.Background(), v, url, "", "", "", 3000, CacheFresh, nil, engineExtract)
+		if err != nil {
+			t.Fatalf("renderSummary: %v", err)
+		}
+		requireNoSectionHint(t, out)
+		if !strings.Contains(out, `question="…"`) {
+			t.Errorf("summary footer has no question hint:\n%s", out)
+		}
+	})
 }
 
 func TestRenderOutlineClipsLongHeading(t *testing.T) {

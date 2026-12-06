@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	summaryMaxBytes   = 3000 // byte cap for a summary, whatever the budget
+	summaryMaxBytes   = 3000 // normal byte cap for a summary; a minimal header can raise it to Need
 	summaryLeadBytes  = 1200 // byte cap for the lead excerpt
 	summaryPassageMax = 2    // matching passages shown at most
 	summaryPassageCap = 600  // byte cap for one matching passage
@@ -98,17 +98,19 @@ func (c *limitedCachedSummarizer) MaxInputBytes() int { return c.limit.MaxInputB
 // renderSummary renders a digest of v. With engineLLM a non-nil sum writes the
 // digest; when the call fails, or for the default engineExtract, the page
 // itself supplies an extractive digest: the page opening, the compact outline
-// and the passages that match question. The result never exceeds
-// min(budget, summaryMaxBytes) bytes. The header and the footer come first,
-// then the matching passages, the lead and, last, the outline.
+// and the passages that match question. The result normally never exceeds
+// min(budget, summaryMaxBytes) bytes; a minimal layout whose fixed header is
+// larger than that grows to its Need so a retry at Need renders. The header
+// and the footer come first, then the matching passages, the lead and, last,
+// the outline.
 func renderSummary(ctx context.Context, v view, url, label, extra string, question string, budget int, status CacheStatus, sum summarizer, engine string) (string, error) {
-	if budget > summaryMaxBytes {
-		budget = summaryMaxBytes
-	}
+	extras := []string{extra}
 	if engine == engineLLM {
 		page := v.doc.Markdown[v.from:v.to]
 		model := ""
 		next, note := -1, ""
+		floorExtra := extra
+		floorNeed := 0
 		if sum != nil {
 			model = sum.Model()
 			if limit, ok := sum.(summaryInputLimiter); ok {
@@ -117,11 +119,12 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 					next = v.from + len(sent)
 				}
 			}
+			floorExtra = withNote(note, extra)
 			// An item that cannot fit even the minimal model layout is a
 			// budget error, not a model call: it would only be converted after
 			// paying for a digest it can never print.
-			if _, _, need := modelSummaryFloor(v, url, label, withNote(note, extra), model, next, status); budget < need {
-				return "", &BudgetTooSmallError{Budget: budget, Need: need}
+			if _, _, floorNeed = modelSummaryFloor(v, url, label, floorExtra, model, next, status); budget < floorNeed {
+				return "", &BudgetTooSmallError{Budget: budget, Need: floorNeed}
 			}
 		}
 		text, err := "", errNoSummarizer
@@ -129,9 +132,16 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 			text, err = sum.Summarize(ctx, page, question, summaryModelBytes)
 		}
 		if err == nil {
-			return renderModelSummary(v, url, label, withNote(note, extra), model, text, next, budget, status)
+			return renderModelSummary(v, url, label, floorExtra, model, text, next, summaryLimit(budget, floorNeed), status)
 		}
-		extra = withNote("LLM summary unavailable: "+boundedError(err)+"; showing an extractive summary instead.", extra)
+		// The model failed. Prefer the full note, then a short one, then none:
+		// a retry at the model layout's Need must render even when the note
+		// does not fit there.
+		extras = []string{
+			withNote("LLM summary unavailable: "+boundedError(err)+"; showing an extractive summary instead.", extra),
+			withNote("LLM summary unavailable.", extra),
+			extra,
+		}
 	}
 	total := v.doc.ContentEnd()
 	heading := v.firstHeadingPath()
@@ -144,17 +154,30 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	if pageOK {
 		_, minNext = summaryLeadText(page, 0)
 	}
-	minFooter := summaryFooter(heading, pageOK && minNext < v.contentEnd(), minNext)
+	minFooter := summaryFooter(v, heading, pageOK && minNext < v.contentEnd(), minNext)
 
 	// The header and the footer of the minimal layout are the floor: below
-	// them no summary exists. The header grows with the extracted byte count,
-	// so reserving its widest form keeps the parts below from pushing the
-	// result over the budget.
-	widestHeader := len(summaryHeader(v, url, label, extra, "extractive", total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
-	need := len(summaryHeader(v, url, label, extra, "extractive", total, 0, status)) + len("\n\n") + len(minFooter)
+	// them no summary exists. Use the first extra form that fits, so a
+	// fallback note never raises Need past what the caller already tried.
+	need := 0
+	for _, candidate := range extras {
+		extra = candidate
+		need = len(summaryHeader(v, url, label, extra, "extractive", total, 0, status)) + len("\n\n") + len(minFooter)
+		if budget >= need {
+			break
+		}
+	}
 	if budget < need {
 		return "", &BudgetTooSmallError{Budget: budget, Need: need}
 	}
+	// The normal cap keeps a summary short, but a minimal layout whose header
+	// is larger than the cap raises it to Need: a caller can only retry at the
+	// Need it was given.
+	budget = summaryLimit(budget, need)
+
+	// The header grows with the extracted byte count, so reserving its widest
+	// form keeps the parts below from pushing the result over the budget.
+	widestHeader := len(summaryHeader(v, url, label, extra, "extractive", total, summaryLeadBytes+summaryPassageMax*summaryPassageCap, status))
 
 	// A lead that fits whole at the budget keeps the footer of the whole lead
 	// page, so it is printed whole. A cut lead moves the footer to the printed
@@ -162,7 +185,7 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	// minimal layout is rendered.
 	footer := minFooter
 	if pageOK && budget > need {
-		footer = summaryFooter(heading, page.End < v.contentEnd(), page.End)
+		footer = summaryFooter(v, heading, page.End < v.contentEnd(), page.End)
 	}
 
 	// The footer depends on how much of the lead is printed, and the lead limit
@@ -194,7 +217,7 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 			used += len("\n\n") + len(lead)
 			extracted += len(lead)
 		}
-		nextFooter := summaryFooter(heading, pageOK && next < v.contentEnd(), next)
+		nextFooter := summaryFooter(v, heading, pageOK && next < v.contentEnd(), next)
 		if nextFooter == footer {
 			break
 		}
@@ -229,6 +252,19 @@ func renderSummary(ctx context.Context, v view, url, label, extra string, questi
 	return b.String(), nil
 }
 
+// summaryLimit returns the byte budget a summary may use: the caller's budget
+// lowered to summaryMaxBytes, but never below need. need is at most the
+// caller's budget when this is called, so this only raises the normal cap.
+func summaryLimit(budget, need int) int {
+	if budget > summaryMaxBytes {
+		budget = summaryMaxBytes
+	}
+	if budget < need {
+		budget = need
+	}
+	return budget
+}
+
 // summaryHeader renders the lines above a summary. source names where the
 // digest came from: "extractive" or the model that wrote it.
 func summaryHeader(v view, url, label, extra, source string, total, extracted int, status CacheStatus) string {
@@ -260,7 +296,7 @@ func withNote(note, extra string) string {
 // modelSummaryFloor returns the header builder and the footer of the model
 // layout, and the size of its minimal form: a zero-byte digest.
 func modelSummaryFloor(v view, url, label, extra, model string, next int, status CacheStatus) (header func(size int) string, footer string, need int) {
-	footer = summaryFooter(v.firstHeadingPath(), next >= 0 && next < v.contentEnd(), next)
+	footer = summaryFooter(v, v.firstHeadingPath(), next >= 0 && next < v.contentEnd(), next)
 	total := v.doc.ContentEnd()
 	header = func(size int) string {
 		return summaryHeader(v, url, label, extra, model, total, size, status)
@@ -308,11 +344,10 @@ func renderModelSummary(v view, url, label, extra, model, text string, next, bud
 
 // summaryFooter renders the hints after a summary. heading is the view's first
 // heading path, and continues says whether content follows offset next. A
-// heading path that is too long to suggest is left out; a clipped path would
-// not resolve.
-func summaryFooter(heading string, continues bool, next int) string {
+// heading path that is too long to suggest or does not resolve is left out.
+func summaryFooter(v view, heading string, continues bool, next int) string {
 	parts := make([]string, 0, 3)
-	if heading != "" && suggestable(heading) {
+	if v.suggests(heading) {
 		parts = append(parts, fmt.Sprintf("Read a section: section=\"%s\"", heading))
 	}
 	if continues {

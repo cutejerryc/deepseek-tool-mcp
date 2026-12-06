@@ -99,11 +99,16 @@ func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 				URL string `json:"url"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			// A page whose header alone is larger than a batch share at the
-			// minimum budget: a 300-byte title, a 290-byte parent heading and
-			// a long URL. The Steps section is shared with /sections.
+			// A page whose fixed header plus its section suggestion is larger
+			// than a batch share at the minimum budget: a 300-byte title, a
+			// 300-byte suggestable heading and a long URL. /steps shares the
+			// heading with this page.
 			if strings.HasPrefix(body.URL, "https://example.com/wide/") {
-				_, _ = io.WriteString(w, `{"title":"`+strings.Repeat("T", 300)+`","content":"# `+strings.Repeat("H", 290)+`\n\n## Steps\n\n`+strings.Repeat("x", 2000)+`"}`)
+				_, _ = io.WriteString(w, `{"title":"`+strings.Repeat("T", 300)+`","content":"# `+strings.Repeat("H", 300)+`\n\n`+strings.Repeat("x", 2000)+`"}`)
+				return
+			}
+			if body.URL == "https://example.com/steps" {
+				_, _ = io.WriteString(w, `{"title":"Guide","content":"# `+strings.Repeat("H", 300)+`\n\nstep one\n\nstep two\n"}`)
 				return
 			}
 			if body.URL == "https://example.com/page" || body.URL == "https://example.com/page2" || strings.HasPrefix(body.URL, "https://example.com/long/") {
@@ -795,10 +800,10 @@ func TestMCPFetchLLMSummary(t *testing.T) {
 		const prefix = "https://example.com/wide/"
 		wideURL := prefix + strings.Repeat("a", 4000-len(prefix))
 		res := callTool(t, session, fetchToolName, map[string]any{
-			"urls":      []string{"https://example.com/sections", wideURL},
+			"urls":      []string{"https://example.com/steps", wideURL},
 			"mode":      "summary",
 			"engine":    "llm",
-			"section":   "Steps",
+			"section":   strings.Repeat("H", 300),
 			"max_bytes": 4000,
 		})
 		if res.IsError {

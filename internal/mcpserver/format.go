@@ -55,7 +55,10 @@ func prepareSearchItems(results []deepseek.SearchResult, mode searchTextMode, qu
 			label, text = "Summary", cleanBlock(r.Summary)
 		}
 		if text == "" {
+			// The fallback snippet becomes the item's text; a Snippet line
+			// above it would print the same text twice.
 			label, text = "Snippet", cleanBlock(r.Snippet)
+			item.Before = ""
 		}
 		if text == "" {
 			label = ""

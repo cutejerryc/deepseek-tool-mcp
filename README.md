@@ -89,7 +89,7 @@ DeepSeek 模型 site:github.com OR site:huggingface.co lang:zh after:2025-01-01
 | `content`（默认） | 按块对齐的一页 Markdown 正文；第一页带简短目录 | 默认 ≤ 18,000 字节 | 需要原文，或按 `offset` 继续读 |
 | `mode=outline` | 标题树，每项带字节范围、KB 大小和行号 | 几百字节 | 先看结构，再挑一节精读 |
 | `mode=passages`（或只给 `question`） | 与问题最相关的 1–5 个片段，每段带标题路径和字节范围 | ≤ 1,500 字节/段 | 只想找某个事实 |
-| `mode=summary` | `engine=extract`（默认）：导语、简短目录和命中的片段；`engine=llm`：模型写的摘要 | ≤ 3,000 字节 | 快速了解全文或定位 |
+| `mode=summary` | `engine=extract`（默认）：导语、简短目录和命中的片段；`engine=llm`：模型写的摘要 | 通常 ≤ 3,000 字节（头部本身更长时按其所需） | 快速了解全文或定位 |
 
 `mode=summary` 默认用免费、即时的提取式摘要；`engine=llm` 改用对话模型（`DEEPSEEK_SUMMARY_MODEL`），会产生 token 费用，成功时显示模型摘要，失败时自动退回提取式摘要并标注原因。
 

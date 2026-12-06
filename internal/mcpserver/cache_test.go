@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -198,6 +200,146 @@ func TestDocCacheSingleFlight(t *testing.T) {
 	}
 }
 
+func TestDocCacheFetchErrorIsSharedAndNotCached(t *testing.T) {
+	c := newDocCache(4, 1<<20, 10*time.Millisecond)
+	calls := 0
+	seeded, status, err := c.GetOrFetch(context.Background(), "key", docFetch(&calls, "# old"))
+	if err != nil {
+		t.Fatalf("seed GetOrFetch: %v", err)
+	}
+	if status != CacheFresh {
+		t.Fatalf("seed status = %d, want CacheFresh", status)
+	}
+	time.Sleep(20 * time.Millisecond) // let the entry expire
+
+	boom := errors.New("upstream failed")
+	const callers = 5
+	var entered sync.WaitGroup
+	entered.Add(callers)
+	var fetchCalls atomic.Int32
+	fetch := func(context.Context) (*markdown.Doc, error) {
+		fetchCalls.Add(1)
+		entered.Wait()
+		// Give the callers that already reached GetOrFetch time to join the
+		// singleflight group; otherwise a descheduled caller can become a
+		// second leader after this one returns.
+		time.Sleep(20 * time.Millisecond)
+		return nil, boom
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	docs := make([]*markdown.Doc, callers)
+	errs := make([]error, callers)
+	for i := 0; i < callers; i++ {
+		go func(i int) {
+			defer wg.Done()
+			entered.Done()
+			docs[i], _, errs[i] = c.GetOrFetch(context.Background(), "key", fetch)
+		}(i)
+	}
+	wg.Wait()
+
+	if got := fetchCalls.Load(); got != 1 {
+		t.Errorf("fetch called %d times, want 1", got)
+	}
+	for i := 0; i < callers; i++ {
+		if docs[i] != nil {
+			t.Errorf("caller %d got a document", i)
+		}
+		if errs[i] != boom {
+			t.Errorf("caller %d error = %v, want the unchanged %v", i, errs[i], boom)
+		}
+	}
+	// A failed fetch is not cached and does not drop the expired entry.
+	if _, ok := c.entries["key"]; !ok {
+		t.Error("the expired entry was dropped after a failed fetch")
+	}
+	if c.bytes != seeded.Length() {
+		t.Errorf("bytes after a failed fetch = %d, want the retained %d", c.bytes, seeded.Length())
+	}
+
+	// Nothing was cached: the next fetch runs again and replaces the entry.
+	after, status, err := c.GetOrFetch(context.Background(), "key", docFetch(&calls, "# new"))
+	if err != nil {
+		t.Fatalf("refetch after the error: %v", err)
+	}
+	if status != CacheChanged {
+		t.Errorf("refetch status = %d, want CacheChanged", status)
+	}
+	if after.Markdown != "# new" {
+		t.Errorf("refetch Markdown = %q, want %q", after.Markdown, "# new")
+	}
+}
+
+func TestDocCacheEvictsByBytes(t *testing.T) {
+	c := newDocCache(10, 10, time.Minute)
+	ctx := context.Background()
+	calls := 0
+
+	content := map[string]string{"a": "aaaa", "b": "bbbbbb"}
+	for _, key := range []string{"a", "b"} {
+		if _, _, err := c.GetOrFetch(ctx, key, docFetch(&calls, content[key])); err != nil {
+			t.Fatalf("fetch %s: %v", key, err)
+		}
+	}
+	if c.bytes != 10 {
+		t.Fatalf("bytes after a and b = %d, want 10", c.bytes)
+	}
+
+	// Adding c pushes the total over maxBytes; the least recently used entry a
+	// is evicted.
+	if _, _, err := c.GetOrFetch(ctx, "c", docFetch(&calls, "cc")); err != nil {
+		t.Fatalf("fetch c: %v", err)
+	}
+	if _, ok := c.entries["a"]; ok {
+		t.Error("a is still cached after byte-pressure eviction")
+	}
+	if _, ok := c.entries["b"]; !ok {
+		t.Error("b was evicted, want only the least recently used entry gone")
+	}
+	if _, ok := c.entries["c"]; !ok {
+		t.Error("c is not cached")
+	}
+	if c.bytes != 8 {
+		t.Errorf("bytes after eviction = %d, want 8", c.bytes)
+	}
+}
+
+func TestDocCacheRefetchUpdatesByteCount(t *testing.T) {
+	c := newDocCache(4, 1<<20, 10*time.Millisecond)
+	calls := 0
+	long := strings.Repeat("x", 100)
+
+	if _, status, err := c.GetOrFetch(context.Background(), "key", docFetch(&calls, long)); err != nil {
+		t.Fatalf("first GetOrFetch: %v", err)
+	} else if status != CacheFresh {
+		t.Fatalf("first status = %d, want CacheFresh", status)
+	}
+	if c.bytes != len(long) {
+		t.Fatalf("bytes after the first fetch = %d, want %d", c.bytes, len(long))
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	short, status, err := c.GetOrFetch(context.Background(), "key", docFetch(&calls, "short"))
+	if err != nil {
+		t.Fatalf("second GetOrFetch: %v", err)
+	}
+	if status != CacheChanged {
+		t.Errorf("second status = %d, want CacheChanged", status)
+	}
+	if c.bytes != len("short") {
+		t.Errorf("bytes after the smaller refetch = %d, want %d", c.bytes, len("short"))
+	}
+	el, ok := c.entries["key"]
+	if !ok {
+		t.Fatal("refetched document is not cached")
+	}
+	if got := el.Value.(*cacheEntry).doc; got != short {
+		t.Error("the entry still holds the old document")
+	}
+}
+
 func TestDocCacheSkipsOversizedDocumentWithoutEvicting(t *testing.T) {
 	c := newDocCache(2, 10, time.Minute)
 	calls := 0
@@ -248,6 +390,10 @@ func TestNormalizeCacheKey(t *testing.T) {
 	tests := []struct{ in, want string }{
 		{"HTTPS://Example.com:443/Path#frag", "https://example.com:443/Path"},
 		{"https://a.example/x", "https://a.example/x"},
+		{"https://Example.COM", "https://example.com"},                 // an empty path stays empty
+		{"https://a.example/x?B=2&a=1", "https://a.example/x?B=2&a=1"}, // the query is kept as written
+		{"https://a.example/x#frag", "https://a.example/x"},            // fragments never reach the key
+		{"%zz", "%zz"}, // an unparsable URL is returned unchanged
 	}
 	for _, tt := range tests {
 		if got := normalizeCacheKey(tt.in); got != tt.want {

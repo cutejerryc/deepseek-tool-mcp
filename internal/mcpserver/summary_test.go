@@ -391,6 +391,59 @@ func TestRenderSummaryNeedIsEnough(t *testing.T) {
 	}
 }
 
+func TestRenderSummaryNeedRetryableWithLongHeader(t *testing.T) {
+	// A URL at the header cap, a title at the title cap and a long saved-file
+	// line make the fixed header larger than summaryMaxBytes; the failing
+	// model adds its fallback note on top. Every advertised Need must render
+	// when retried at Need, even when Need is above the normal cap.
+	longURL := "https://example.com/" + strings.Repeat("a", maxURLBytes)
+	longExtra := "Saved: " + strings.Repeat("p", 2000) + " (123 bytes, 4 lines). Read or grep it with local tools for the complete text."
+	doc := markdown.Parse(strings.Repeat("t", maxTitleBytes), strings.Repeat("body text. ", 400))
+	v := documentView(doc)
+	sum := &limitedFakeSummarizer{
+		fakeSummarizer: &fakeSummarizer{model: "fake-model", err: errors.New(strings.Repeat("e", maxErrorBytes))},
+		limit:          20,
+	}
+
+	tooSmallSeen := 0
+	for _, budget := range []int{1, 1000, 2000, summaryMaxBytes - 1, summaryMaxBytes, 18000} {
+		text, err := renderSummary(context.Background(), v, longURL, "", longExtra, "", budget, CacheFresh, sum, engineLLM)
+		if err == nil {
+			if len(text) > budget {
+				t.Fatalf("budget %d: summary is %d bytes, over the caller's budget", budget, len(text))
+			}
+			if !utf8.ValidString(text) {
+				t.Fatalf("budget %d: summary is not valid UTF-8", budget)
+			}
+			continue
+		}
+		var tooSmall *BudgetTooSmallError
+		if !errors.As(err, &tooSmall) {
+			t.Fatalf("budget %d: error = %v, want *BudgetTooSmallError", budget, err)
+		}
+		if tooSmall.Need <= budget {
+			t.Fatalf("budget %d: Need = %d, want a larger budget", budget, tooSmall.Need)
+		}
+		tooSmallSeen++
+		retry, err := renderSummary(context.Background(), v, longURL, "", longExtra, "", tooSmall.Need, CacheFresh, sum, engineLLM)
+		if err != nil {
+			t.Fatalf("budget %d: retry at Need %d: %v", budget, tooSmall.Need, err)
+		}
+		if len(retry) > tooSmall.Need {
+			t.Fatalf("budget %d: retry at Need %d is %d bytes", budget, tooSmall.Need, len(retry))
+		}
+		if !utf8.ValidString(retry) {
+			t.Fatalf("budget %d: retry at Need %d is not valid UTF-8", budget, tooSmall.Need)
+		}
+		if !strings.Contains(retry, "Summary (extractive") {
+			t.Fatalf("budget %d: retry at Need %d is not the extractive fallback:\n%s", budget, tooSmall.Need, retry)
+		}
+	}
+	if tooSmallSeen == 0 {
+		t.Fatal("no budget was too small; the retry assertions never ran")
+	}
+}
+
 func TestRenderSummaryContinueOffsetFollowsPrintedLead(t *testing.T) {
 	const url = "https://a.example"
 	md := strings.Repeat("x", 5000)

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -67,9 +68,35 @@ func TestErrorHint(t *testing.T) {
 			want: "DeepSeek is unavailable; it was already retried. Retry later.",
 		},
 		{
+			name: "502 reports unavailability",
+			tool: fetchToolName,
+			err:  &deepseek.APIError{StatusCode: http.StatusBadGateway},
+			want: "DeepSeek is unavailable; it was already retried. Retry later.",
+		},
+		{
 			name: "503 reports unavailability",
 			tool: fetchToolName,
 			err:  &deepseek.APIError{StatusCode: http.StatusServiceUnavailable},
+			want: "DeepSeek is unavailable; it was already retried. Retry later.",
+		},
+		{
+			// 501 is not retried, so the hint must not claim that it was.
+			name: "501 reports unavailability without a retry claim",
+			tool: searchToolName,
+			err:  &deepseek.APIError{StatusCode: http.StatusNotImplemented},
+			want: "DeepSeek is unavailable; retry later.",
+		},
+		{
+			name: "505 reports unavailability without a retry claim",
+			tool: fetchToolName,
+			err:  &deepseek.APIError{StatusCode: http.StatusHTTPVersionNotSupported},
+			want: "DeepSeek is unavailable; retry later.",
+		},
+		{
+			// The client wraps retry failures; the hint must survive the wrap.
+			name: "wrapped 500 keeps the hint",
+			tool: searchToolName,
+			err:  fmt.Errorf("DeepSeek request failed after 3 attempt(s): %w", &deepseek.APIError{StatusCode: http.StatusInternalServerError}),
 			want: "DeepSeek is unavailable; it was already retried. Retry later.",
 		},
 		{

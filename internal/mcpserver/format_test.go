@@ -137,6 +137,17 @@ func TestPrepareSearchItemsPassage(t *testing.T) {
 	if fallback[0].Label != "Summary" || fallback[0].Text != "sum" {
 		t.Errorf("empty body = (label %q, text %q), want (Summary, sum)", fallback[0].Label, fallback[0].Text)
 	}
+
+	// A snippet-only result prints the snippet once, as its text, not also as
+	// the Snippet line above it.
+	snippetOnly := []deepseek.SearchResult{{Title: "C", Snippet: "snip"}}
+	snip := prepareSearchItems(snippetOnly, showPassage, "install")
+	if snip[0].Label != "Snippet" || snip[0].Text != "snip" {
+		t.Errorf("snippet-only = (label %q, text %q), want (Snippet, snip)", snip[0].Label, snip[0].Text)
+	}
+	if snip[0].Before != "" {
+		t.Errorf("snippet-only Before = %q, want the snippet printed only as the text", snip[0].Before)
+	}
 }
 
 func TestPrepareSearchItemsPassageSnippetCap(t *testing.T) {
@@ -510,23 +521,33 @@ func TestFormatSearchResultAllocationUsesLimitPlusMarker(t *testing.T) {
 }
 
 // TestFitSearchPrefixNegativeLimit covers the case where the shared limit
-// would go below zero: the prefix must either be rejected or render within
-// avail with markers only.
+// would go below zero: the two cut markers (24 + 26 = 50 bytes) do not fit the
+// 36 bytes left after the fixed lines, so no text can be kept. The prefix must
+// be rejected rather than rendered over avail; dropping the lowest-ranked
+// result is the fallback.
 func TestFitSearchPrefixNegativeLimit(t *testing.T) {
 	items := []searchItem{
 		{Rank: 1, Title: "A", URL: "https://a.example", Authority: -1, Label: "Summary", Text: strings.Repeat("a", 10)},
 		{Rank: 2, Title: "B", URL: "https://b.example", Authority: -1, Label: "Summary", Text: strings.Repeat("b", 1000)},
 	}
-	// 36 bytes leave room for the two markers but not for any text, which
-	// drives the unclamped shared limit below zero.
+	// 36 bytes are left after the fixed lines: less than the markers need and
+	// not enough for text, which drives the unclamped shared limit below zero.
 	avail := 36
 	for _, item := range items {
 		avail += len(searchItemFixed(item)) + 2
 	}
+	if markers := len(cutMarker(10)) + len(cutMarker(1000)); markers <= 36 {
+		t.Fatalf("the two cut markers need %d bytes, want more than the 36-byte area", markers)
+	}
 
-	fit, ok := fitSearchPrefix(items, avail)
-	if !ok {
-		return // dropping results is the correct way to keep the budget
+	if fit, ok := fitSearchPrefix(items, avail); ok {
+		t.Fatalf("fitSearchPrefix accepted a prefix that cannot hold its markers: %+v", fit)
+	}
+
+	// The fallback keeps the first result whole and drops the second.
+	fit := fitSearchItems(items, avail)
+	if fit.kept != 1 || fit.omitted != 1 {
+		t.Fatalf("fitSearchItems = %+v, want 1 kept and 1 omitted", fit)
 	}
 	var b strings.Builder
 	for _, item := range items[:fit.kept] {

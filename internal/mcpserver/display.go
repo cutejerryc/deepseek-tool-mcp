@@ -37,8 +37,9 @@ func echoQuestion(question string) string {
 }
 
 // suggestable reports whether path is short enough to be offered as a
-// section= suggestion. A path that is not suggestable is never printed in a
-// suggestion: clipped paths would not resolve.
+// section= suggestion unclipped. The caller must also check that the path
+// resolves in the document (see view.suggests): a clipped or unresolvable path
+// would not resolve.
 func suggestable(path string) bool {
 	return len(path) <= suggestPathMax
 }

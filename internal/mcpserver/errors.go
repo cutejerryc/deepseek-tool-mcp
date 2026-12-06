@@ -44,8 +44,14 @@ func errorHint(tool string, err error) string {
 			return "The Fetch service could not get usable content for this URL (unreachable, blocked, or not extractable); use local fetching instead."
 		case apiErr.StatusCode == http.StatusTooManyRequests:
 			return "Rate limit reached (account level or per target domain); wait before retrying."
-		case apiErr.StatusCode >= http.StatusInternalServerError && apiErr.StatusCode <= 599:
+		case apiErr.StatusCode == http.StatusInternalServerError,
+			apiErr.StatusCode == http.StatusBadGateway,
+			apiErr.StatusCode == http.StatusServiceUnavailable,
+			apiErr.StatusCode == http.StatusGatewayTimeout:
+			// These are the 5xx statuses the client retries (see isRetryable).
 			return "DeepSeek is unavailable; it was already retried. Retry later."
+		case apiErr.StatusCode >= http.StatusInternalServerError && apiErr.StatusCode <= 599:
+			return "DeepSeek is unavailable; retry later."
 		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
